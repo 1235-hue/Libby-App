@@ -1,0 +1,774 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DELETED
+}
+
+enum Visibility {
+  PUBLIC
+  FOLLOWERS
+  PRIVATE
+}
+
+enum PublicationType {
+  BOOK
+  ARTICLE
+  RESEARCH
+  SERIAL
+}
+
+enum PublicationStatus {
+  DRAFT
+  IN_REVIEW
+  PUBLISHED
+  ARCHIVED
+  REMOVED
+}
+
+enum AuthorRole {
+  AUTHOR
+  EDITOR
+  TRANSLATOR
+  ILLUSTRATOR
+}
+
+enum MediaRole {
+  COVER
+  THUMBNAIL
+  AUDIO
+  ATTACHMENT
+}
+
+enum PlaylistVisibility {
+  PUBLIC
+  UNLISTED
+  PRIVATE
+}
+
+enum ActivityType {
+  STARTED_READING
+  FINISHED_READING
+  REVIEWED
+  CREATED_PLAYLIST
+  ADDED_TO_LIBRARY
+}
+
+enum OrganizationRole {
+  OWNER
+  ADMIN
+  EDITOR
+  MEMBER
+}
+
+enum ClubRole {
+  HOST
+  MODERATOR
+  MEMBER
+}
+
+enum NotificationType {
+  FOLLOW
+  PLAYLIST_FOLLOW
+  REVIEW_REACTION
+  CLUB_INVITATION
+  SYSTEM
+}
+
+enum DraftStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+  PUBLISHED
+}
+
+enum PurchaseStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+  CANCELLED
+}
+
+enum ReportStatus {
+  OPEN
+  IN_REVIEW
+  RESOLVED
+  DISMISSED
+}
+
+enum ReportReason {
+  COPYRIGHT
+  HARASSMENT
+  SPAM
+  INAPPROPRIATE
+  OTHER
+}
+
+enum ReactionType {
+  LIKE
+  HELPFUL
+}
+
+model User {
+  id                 String                @id @default(uuid()) @db.Uuid
+  email              String                @unique @db.VarChar(320)
+  username           String                @unique @db.VarChar(32)
+  passwordHash       String                @db.VarChar(255)
+  status             UserStatus            @default(ACTIVE)
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+  profile            UserProfile?
+  preferences        UserPreference?
+  sessions           AuthSession[]
+  author             Author?
+  creatorProfile     CreatorProfile?
+  playlists          ReadingPlaylist[]
+  playlistFollows    PlaylistFollow[]
+  libraryEntries     LibraryEntry[]
+  readingProgress    ReadingProgress[]
+  bookmarks          Bookmark[]
+  highlights         Highlight[]
+  following          UserFollow[]          @relation("UserFollowing")
+  followers          UserFollow[]          @relation("UserFollowers")
+  authorFollows      AuthorFollow[]
+  reviews            PublicationReview[]
+  reviewComments     ReviewComment[]
+  reviewReactions    ReviewReaction[]
+  commentReactions   CommentReaction[]
+  activities         ReadingActivity[]
+  organizationLinks  OrganizationMember[]
+  ownedClubs         BookClub[]            @relation("ClubOwner")
+  clubMemberships    BookClubMember[]
+  notifications      Notification[]        @relation("NotificationRecipient")
+  triggeredNotices   Notification[]        @relation("NotificationActor")
+  drafts             CreatorDraft[]
+  purchases          Purchase[]
+  moderationReports  ModerationReport[]    @relation("ModerationReporter")
+  copyrightReports   CopyrightReport[]     @relation("CopyrightReporter")
+  auditEvents        AuditEvent[]
+
+  @@index([status, createdAt])
+  @@map("users")
+}
+
+model UserProfile {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @unique @db.Uuid
+  displayName String   @db.VarChar(100)
+  bio         String?  @db.VarChar(1000)
+  avatarUrl   String?  @db.VarChar(2048)
+  countryCode String?  @db.Char(2)
+  websiteUrl  String?  @db.VarChar(2048)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_profiles")
+}
+
+model UserPreference {
+  id                 String     @id @default(uuid()) @db.Uuid
+  userId             String     @unique @db.Uuid
+  languageCode       String     @default("en") @db.VarChar(16)
+  profileVisibility  Visibility @default(PUBLIC)
+  activityVisibility Visibility @default(FOLLOWERS)
+  emailNotifications Boolean    @default(true)
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+  user               User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_preferences")
+}
+
+model AuthSession {
+  id               String    @id @default(uuid()) @db.Uuid
+  userId           String    @db.Uuid
+  refreshTokenHash String    @unique @db.VarChar(255)
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  lastUsedAt       DateTime  @default(now())
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
+  @@map("auth_sessions")
+}
+
+model Author {
+  id             String          @id @default(uuid()) @db.Uuid
+  userId         String?         @unique @db.Uuid
+  name           String          @db.VarChar(200)
+  slug           String          @unique @db.VarChar(220)
+  bio            String?         @db.VarChar(5000)
+  countryCode    String?         @db.Char(2)
+  websiteUrl     String?         @db.VarChar(2048)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  user           User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+  creatorProfile CreatorProfile?
+  publications   PublicationAuthor[]
+  followers      AuthorFollow[]
+
+  @@index([name])
+  @@map("authors")
+}
+
+model CreatorProfile {
+  id                String   @id @default(uuid()) @db.Uuid
+  userId            String   @unique @db.Uuid
+  authorId          String?  @unique @db.Uuid
+  displayName       String   @db.VarChar(200)
+  biography         String?  @db.VarChar(5000)
+  verifiedAt        DateTime?
+  payoutProviderRef String?  @unique @db.VarChar(255)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  author            Author?  @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  drafts            CreatorDraft[]
+
+  @@map("creator_profiles")
+}
+
+model Language {
+  code         String        @id @db.VarChar(16)
+  name         String        @unique @db.VarChar(100)
+  publications Publication[]
+
+  @@map("languages")
+}
+
+model Publication {
+  id            String                 @id @default(uuid()) @db.Uuid
+  slug          String                 @unique @db.VarChar(240)
+  title         String                 @db.VarChar(300)
+  subtitle      String?                @db.VarChar(500)
+  description   String?                @db.VarChar(10000)
+  type          PublicationType
+  status        PublicationStatus      @default(DRAFT)
+  languageCode  String                 @db.VarChar(16)
+  publishedAt   DateTime?
+  pageCount     Int?
+  estimatedMinutes Int?
+  isbn          String?                @unique @db.VarChar(17)
+  priceMinor    Int?
+  currency      String?                @db.Char(3)
+  createdAt     DateTime               @default(now())
+  updatedAt     DateTime               @updatedAt
+  language      Language               @relation(fields: [languageCode], references: [code], onDelete: Restrict)
+  authors       PublicationAuthor[]
+  chapters      PublicationChapter[]
+  media         MediaAsset[]
+  categories    PublicationCategory[]
+  tags          PublicationTag[]
+  playlistItems PlaylistItem[]
+  libraryEntries LibraryEntry[]
+  readingProgress ReadingProgress[]
+  bookmarks     Bookmark[]
+  highlights    Highlight[]
+  reviews       PublicationReview[]
+  activities    ReadingActivity[]
+  drafts        CreatorDraft[]
+  purchases     Purchase[]
+  moderationReports ModerationReport[]
+  copyrightReports CopyrightReport[]
+
+  @@index([status, publishedAt])
+  @@index([type, status, createdAt])
+  @@index([languageCode, status])
+  @@index([title])
+  @@map("publications")
+}
+
+model PublicationAuthor {
+  publicationId String    @db.Uuid
+  authorId      String    @db.Uuid
+  role          AuthorRole @default(AUTHOR)
+  position      Int       @default(0)
+  publication   Publication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  author        Author      @relation(fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@id([publicationId, authorId, role])
+  @@index([authorId, publicationId])
+  @@map("publication_authors")
+}
+
+model PublicationChapter {
+  id            String          @id @default(uuid()) @db.Uuid
+  publicationId String          @db.Uuid
+  title         String          @db.VarChar(300)
+  position      Int
+  body          String?
+  wordCount     Int?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  publication   Publication     @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  bookmarks     Bookmark[]
+  highlights    Highlight[]
+  progress      ReadingProgress[] @relation("CurrentChapter")
+
+  @@unique([publicationId, position])
+  @@index([publicationId, createdAt])
+  @@map("publication_chapters")
+}
+
+model Category {
+  id          String                @id @default(uuid()) @db.Uuid
+  name        String                @unique @db.VarChar(100)
+  slug        String                @unique @db.VarChar(120)
+  parentId    String?               @db.Uuid
+  parent      Category?             @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children    Category[]            @relation("CategoryTree")
+  publications PublicationCategory[]
+  createdAt   DateTime              @default(now())
+
+  @@index([parentId])
+  @@map("categories")
+}
+
+model Tag {
+  id           String           @id @default(uuid()) @db.Uuid
+  name         String           @unique @db.VarChar(100)
+  slug         String           @unique @db.VarChar(120)
+  publications PublicationTag[]
+  createdAt    DateTime         @default(now())
+
+  @@map("tags")
+}
+
+model PublicationCategory {
+  publicationId String      @db.Uuid
+  categoryId    String      @db.Uuid
+  publication   Publication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  category      Category    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([publicationId, categoryId])
+  @@index([categoryId, publicationId])
+  @@map("publication_categories")
+}
+
+model PublicationTag {
+  publicationId String      @db.Uuid
+  tagId         String      @db.Uuid
+  publication   Publication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  tag           Tag         @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([publicationId, tagId])
+  @@index([tagId, publicationId])
+  @@map("publication_tags")
+}
+
+model MediaAsset {
+  id            String      @id @default(uuid()) @db.Uuid
+  publicationId String?     @db.Uuid
+  role          MediaRole
+  url           String      @db.VarChar(2048)
+  provider       String?    @db.VarChar(50)
+  providerAssetId String?   @unique @db.VarChar(255)
+  mimeType      String?     @db.VarChar(100)
+  width         Int?
+  height        Int?
+  sizeBytes     BigInt?
+  createdAt     DateTime    @default(now())
+  publication   Publication? @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+
+  @@index([publicationId, role])
+  @@map("media_assets")
+}
+
+model ReadingPlaylist {
+  id          String             @id @default(uuid()) @db.Uuid
+  ownerId     String             @db.Uuid
+  name        String             @db.VarChar(160)
+  description String?            @db.VarChar(2000)
+  visibility  PlaylistVisibility @default(PUBLIC)
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+  owner       User               @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  items       PlaylistItem[]
+  followers   PlaylistFollow[]
+
+  @@index([ownerId, createdAt])
+  @@index([visibility, createdAt])
+  @@map("reading_playlists")
+}
+
+model PlaylistItem {
+  playlistId    String          @db.Uuid
+  publicationId String          @db.Uuid
+  position      Int
+  addedAt       DateTime        @default(now())
+  playlist      ReadingPlaylist @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+  publication   Publication     @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+
+  @@id([playlistId, publicationId])
+  @@unique([playlistId, position])
+  @@index([publicationId])
+  @@map("playlist_items")
+}
+
+model PlaylistFollow {
+  userId     String          @db.Uuid
+  playlistId String          @db.Uuid
+  createdAt  DateTime        @default(now())
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  playlist   ReadingPlaylist @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+
+  @@id([userId, playlistId])
+  @@index([playlistId, createdAt])
+  @@map("playlist_follows")
+}
+
+model LibraryEntry {
+  id            String      @id @default(uuid()) @db.Uuid
+  userId        String      @db.Uuid
+  publicationId String      @db.Uuid
+  addedAt       DateTime    @default(now())
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  publication   Publication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, publicationId])
+  @@index([userId, addedAt])
+  @@map("library_entries")
+}
+
+model ReadingProgress {
+  id                String              @id @default(uuid()) @db.Uuid
+  userId            String              @db.Uuid
+  publicationId     String              @db.Uuid
+  currentChapterId  String?             @db.Uuid
+  currentPage       Int?
+  percentComplete  Decimal             @default(0) @db.Decimal(5, 2)
+  startedAt         DateTime            @default(now())
+  lastReadAt        DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  user              User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  publication       Publication         @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  currentChapter    PublicationChapter? @relation("CurrentChapter", fields: [currentChapterId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, publicationId])
+  @@index([userId, lastReadAt])
+  @@map("reading_progress")
+}
+
+model Bookmark {
+  id            String             @id @default(uuid()) @db.Uuid
+  userId        String             @db.Uuid
+  publicationId String             @db.Uuid
+  chapterId     String?            @db.Uuid
+  locator       String?            @db.VarChar(500)
+  label         String?            @db.VarChar(200)
+  createdAt     DateTime           @default(now())
+  user          User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  publication   Publication        @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  chapter       PublicationChapter? @relation(fields: [chapterId], references: [id], onDelete: SetNull)
+
+  @@index([userId, publicationId, createdAt])
+  @@map("bookmarks")
+}
+
+model Highlight {
+  id            String             @id @default(uuid()) @db.Uuid
+  userId        String             @db.Uuid
+  publicationId String             @db.Uuid
+  chapterId     String?            @db.Uuid
+  text          String             @db.VarChar(5000)
+  locator       String?            @db.VarChar(500)
+  privateNote   String?            @db.VarChar(5000)
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+  user          User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  publication   Publication        @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  chapter       PublicationChapter? @relation(fields: [chapterId], references: [id], onDelete: SetNull)
+
+  @@index([userId, publicationId, createdAt])
+  @@map("highlights")
+}
+
+model UserFollow {
+  followerId  String   @db.Uuid
+  followingId String   @db.Uuid
+  createdAt   DateTime @default(now())
+  follower    User     @relation("UserFollowing", fields: [followerId], references: [id], onDelete: Cascade)
+  following   User     @relation("UserFollowers", fields: [followingId], references: [id], onDelete: Cascade)
+
+  @@id([followerId, followingId])
+  @@index([followingId, createdAt])
+  @@map("user_follows")
+}
+
+model AuthorFollow {
+  userId    String   @db.Uuid
+  authorId  String   @db.Uuid
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  author    Author   @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@id([userId, authorId])
+  @@index([authorId, createdAt])
+  @@map("author_follows")
+}
+
+model PublicationReview {
+  id            String         @id @default(uuid()) @db.Uuid
+  userId        String         @db.Uuid
+  publicationId String         @db.Uuid
+  rating        Int
+  body          String?        @db.VarChar(5000)
+  visibility    Visibility     @default(PUBLIC)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  publication   Publication    @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  comments      ReviewComment[]
+  reactions     ReviewReaction[]
+
+  @@unique([userId, publicationId])
+  @@index([publicationId, createdAt])
+  @@map("publication_reviews")
+}
+
+model ReviewComment {
+  id        String             @id @default(uuid()) @db.Uuid
+  reviewId  String             @db.Uuid
+  userId    String             @db.Uuid
+  body      String             @db.VarChar(3000)
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+  review    PublicationReview  @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  user      User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reactions CommentReaction[]
+
+  @@index([reviewId, createdAt])
+  @@index([userId, createdAt])
+  @@map("review_comments")
+}
+
+model ReviewReaction {
+  userId    String           @db.Uuid
+  reviewId  String           @db.Uuid
+  type      ReactionType    @default(LIKE)
+  createdAt DateTime         @default(now())
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  review    PublicationReview @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+
+  @@id([userId, reviewId])
+  @@index([reviewId, createdAt])
+  @@map("review_reactions")
+}
+
+model CommentReaction {
+  userId    String        @db.Uuid
+  commentId String        @db.Uuid
+  type      ReactionType @default(LIKE)
+  createdAt DateTime      @default(now())
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  comment   ReviewComment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+
+  @@id([userId, commentId])
+  @@index([commentId, createdAt])
+  @@map("comment_reactions")
+}
+
+model ReadingActivity {
+  id            String      @id @default(uuid()) @db.Uuid
+  userId        String      @db.Uuid
+  publicationId String?     @db.Uuid
+  type          ActivityType
+  visibility    Visibility  @default(FOLLOWERS)
+  createdAt     DateTime    @default(now())
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  publication   Publication? @relation(fields: [publicationId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([publicationId, createdAt])
+  @@index([visibility, createdAt])
+  @@map("reading_activities")
+}
+
+model Organization {
+  id          String               @id @default(uuid()) @db.Uuid
+  name        String               @db.VarChar(200)
+  slug        String               @unique @db.VarChar(220)
+  description String?              @db.VarChar(3000)
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+  members     OrganizationMember[]
+  clubs       BookClub[]
+
+  @@map("organizations")
+}
+
+model OrganizationMember {
+  organizationId String           @db.Uuid
+  userId         String           @db.Uuid
+  role           OrganizationRole @default(MEMBER)
+  joinedAt       DateTime         @default(now())
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, userId])
+  @@index([userId, joinedAt])
+  @@map("organization_members")
+}
+
+model BookClub {
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String?           @db.Uuid
+  ownerId        String            @db.Uuid
+  name           String            @db.VarChar(160)
+  description    String?           @db.VarChar(3000)
+  visibility     Visibility        @default(PUBLIC)
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  organization   Organization?     @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  owner          User              @relation("ClubOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members        BookClubMember[]
+
+  @@index([visibility, createdAt])
+  @@index([organizationId, createdAt])
+  @@map("book_clubs")
+}
+
+model BookClubMember {
+  clubId   String    @db.Uuid
+  userId   String    @db.Uuid
+  role     ClubRole  @default(MEMBER)
+  joinedAt DateTime  @default(now())
+  club     BookClub  @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([clubId, userId])
+  @@index([userId, joinedAt])
+  @@map("book_club_members")
+}
+
+model Notification {
+  id          String           @id @default(uuid()) @db.Uuid
+  recipientId String           @db.Uuid
+  actorId     String?          @db.Uuid
+  type        NotificationType
+  payload     Json             @default("{}")
+  readAt      DateTime?
+  createdAt   DateTime         @default(now())
+  recipient   User             @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  actor       User?            @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([recipientId, readAt, createdAt])
+  @@map("notifications")
+}
+
+model CreatorDraft {
+  id                    String          @id @default(uuid()) @db.Uuid
+  creatorProfileId      String          @db.Uuid
+  userId                String          @db.Uuid
+  publishedPublicationId String?        @unique @db.Uuid
+  title                 String          @db.VarChar(300)
+  metadata              Json             @default("{}")
+  body                  String?
+  status                DraftStatus      @default(DRAFT)
+  submittedAt           DateTime?
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+  creatorProfile        CreatorProfile   @relation(fields: [creatorProfileId], references: [id], onDelete: Cascade)
+  user                  User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  publishedPublication  Publication?     @relation(fields: [publishedPublicationId], references: [id], onDelete: SetNull)
+
+  @@index([creatorProfileId, status, updatedAt])
+  @@index([userId, updatedAt])
+  @@map("creator_drafts")
+}
+
+model Purchase {
+  id            String         @id @default(uuid()) @db.Uuid
+  userId        String         @db.Uuid
+  publicationId String         @db.Uuid
+  status        PurchaseStatus @default(PENDING)
+  amountMinor   Int
+  currency      String         @db.Char(3)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  publication   Publication    @relation(fields: [publicationId], references: [id], onDelete: Restrict)
+  payment       PaymentRecord?
+
+  @@index([userId, createdAt])
+  @@index([publicationId, status])
+  @@map("purchases")
+}
+
+model PaymentRecord {
+  id                  String   @id @default(uuid()) @db.Uuid
+  purchaseId          String   @unique @db.Uuid
+  provider            String   @db.VarChar(50)
+  providerPaymentRef  String?  @unique @db.VarChar(255)
+  status              String   @db.VarChar(50)
+  amountMinor         Int
+  currency            String   @db.Char(3)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  purchase            Purchase @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+
+  @@index([provider, status])
+  @@map("payment_records")
+}
+
+model ModerationReport {
+  id            String       @id @default(uuid()) @db.Uuid
+  reporterId    String       @db.Uuid
+  publicationId String?      @db.Uuid
+  reason        ReportReason
+  details       String?      @db.VarChar(5000)
+  status        ReportStatus @default(OPEN)
+  createdAt     DateTime     @default(now())
+  resolvedAt    DateTime?
+  reporter      User         @relation("ModerationReporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  publication   Publication? @relation(fields: [publicationId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@map("moderation_reports")
+}
+
+model CopyrightReport {
+  id            String       @id @default(uuid()) @db.Uuid
+  reporterId    String       @db.Uuid
+  publicationId String?      @db.Uuid
+  claimantName  String       @db.VarChar(200)
+  claimantEmail String       @db.VarChar(320)
+  workDescription String     @db.VarChar(3000)
+  evidenceUrl   String?      @db.VarChar(2048)
+  status        ReportStatus @default(OPEN)
+  createdAt     DateTime     @default(now())
+  resolvedAt    DateTime?
+  reporter      User         @relation("CopyrightReporter", fields: [reporterId], references: [id], onDelete: Restrict)
+  publication   Publication? @relation(fields: [publicationId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@map("copyright_reports")
+}
+
+model AuditEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @db.Uuid
+  action     String   @db.VarChar(120)
+  entityType String   @db.VarChar(100)
+  entityId   String?  @db.VarChar(100)
+  metadata   Json     @default("{}")
+  createdAt  DateTime @default(now())
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([entityType, entityId, createdAt])
+  @@map("audit_events")
+}

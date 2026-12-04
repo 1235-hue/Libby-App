@@ -1,0 +1,16 @@
+{
+  "name": "LibbyApp — Your World of Reading",
+  "short_name": "LibbyApp",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0e100f",
+  "theme_color": "#111312",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
