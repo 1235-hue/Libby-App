@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { PlaylistVisibility, PublicationStatus, Prisma } from '@prisma/client';
+import { PlaylistVisibility, PublicationStatus, Prisma } from '../database/prisma-client';
 import { PaginationDto, paginated, pagination } from '../common/pagination.dto';
 import { PrismaService } from '../database/prisma.service';
 import { CreatePlaylistDto } from './dto/create-playlist.dto';

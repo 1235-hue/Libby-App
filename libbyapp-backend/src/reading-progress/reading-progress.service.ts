@@ -3,7 +3,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { PublicationStatus, Prisma } from '@prisma/client';
+import { PublicationStatus, Prisma } from '../database/prisma-client';
 import { PaginationDto, paginated, pagination } from '../common/pagination.dto';
 import { PrismaService } from '../database/prisma.service';
 import { UpdateReadingProgressDto } from './dto/update-reading-progress.dto';

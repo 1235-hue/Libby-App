@@ -12,13 +12,13 @@ describe('Health endpoint (integration)', () => {
 
   beforeEach(async () => {
     queryRaw.mockReset();
-    onst moduleRef = await Test.createTestingModule({
+    const moduleRef = await Test.createTestingModule({
       controllers: [HealthController],
       providers: [{ provide: PrismaService, useValue: { $queryRaw: queryRaw } }],
     }).compile();
     app = moduleRef.createNestApplication();
     app.setGlobalPrefix('api/v1');
-    app.useGlobal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   Filters(new HttpExceptionFilter());
+    app.useGlobalFilters(new HttpExceptionFilter());
     await app.init();
   });
 

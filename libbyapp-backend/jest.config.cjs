@@ -1,5 +1,8 @@
 module.exports = {
   moduleFileExtensions: ['js', 'json', 'ts'],
+  moduleNameMapper: {
+    '^@prisma/client$': '<rootDir>/src/database/prisma-client.ts',
+  },
   rootDir: '.',
   testRegex: '.*\\.spec\\.ts$',
   transform: { '^.+\\.(t|j)s$': 'ts-jest' },

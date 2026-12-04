@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { PublicationStatus, PublicationType, Prisma } from '@prisma/client';
+import { PublicationStatus, PublicationType, Prisma } from '../database/prisma-client';
 import { isUUID } from 'class-validator';
 import { pagination } from '../common/pagination.dto';
 import { PrismaService } from '../database/prisma.service';
@@ -36,7 +36,7 @@ export class PublicationsService {
       }),
       this.prisma.publication.count({ where }),
     ]);
-    const data = publications.map((publication) => {
+    const data = publications.map((publication: any) => {
       const author = publication.authors[0]?.author;
       const kind =
         publication.type === PublicationType.BOOK ||

@@ -1,6 +1,8 @@
 {
   "compilerOptions": {
-    "module": "commonjs",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "resolveJsonModule": true,
     "declaration": true,
     "removeComments": true,
     "emitDecoratorMetadata": true,
@@ -10,6 +12,9 @@
     "sourceMap": true,
     "outDir": "./dist",
     "baseUrl": "./",
+    "paths": {
+      "@prisma/client": ["src/database/prisma-client.ts"]
+    },
     "incremental": true,
     "skipLibCheck": true,
     "strictNullChecks": true,
@@ -20,6 +25,6 @@
     "esModuleInterop": true,
     "strict": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "prisma/**/*.ts", "publications.module.ts"],
+  "include": ["src/**/*.ts", "src/**/*.d.mts", "test/**/*.ts", "prisma/**/*.ts", "publications.module.ts"],
   "exclude": ["node_modules", "dist"]
 }
