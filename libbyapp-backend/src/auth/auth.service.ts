@@ -5,7 +5,6 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { UserStatus } from '@prisma/client';
 import { isUUID } from 'class-validator';
 import * as argon2 from 'argon2';
 import { randomBytes } from 'node:crypto';
@@ -23,45 +22,48 @@ export class AuthService {
 
   async register(input: RegisterDto) {
     const passwordHash = await argon2.hash(input.password);
-    const user = await this.prisma.user
+    const user = await this.prisma.orm.public.User
       .create({
-        data: {
-          email: input.email,
-          username: input.username,
-          passwordHash,
-          profile: { create: { displayName: input.displayName } },
-          preferences: { create: {} },
-        },
-        select: {
-          id: true,
-          username: true,
-          email: true,
-          profile: { select: { displayName: true } },
-        },
+        email: input.email,
+        username: input.username,
+        passwordHash,
       })
       .catch((error: unknown) => {
         if (
           typeof error === 'object' &&
           error !== null &&
           'code' in error &&
-          error.code === 'P2002'
+          (error.code === 'P2002' || error.code === '23505')
         ) {
-          throw new ConflictException(ZZ'Email or username is already registered');
+          throw new ConflictException('Email or username is already registered');
         }
         throw error;
       });
+    await this.prisma.orm.public.UserProfile.create({
+      userId: user.id,
+      displayName: input.displayName,
+    });
+    await this.prisma.orm.public.UserPreference.create({ userId: user.id });
 
     const tokens = await this.createSession(user.id, user.username);
-    return { user, ...tokens };
+    return {
+      user: {
+        id: user.id,
+        username: user.username,
+        email: user.email,
+        profile: { displayName: input.displayName },
+      },
+      ...tokens,
+    };
   }
 
   async login(input: LoginDto) {
-    const user = await this.prisma.user.findUnique({
-      where: { email: input.email },
-    });
+    const user = await this.prisma.orm.public.User
+      .where({ email: input.email })
+      .first();
     if (
       !user ||
-      user.status !== UserStatus.ACTIVE ||
+      user.status !== 'ACTIVE' ||
       !(await argon2.verify(user.passwordHash, input.password))
     ) {
       throw new UnauthorizedException('Invalid email or password');
@@ -83,15 +85,14 @@ export class AuthService {
     if (!sessionId || !secret || extra.length > 0 || !isUUID(sessionId)) {
       throw new UnauthorizedException('Invalid refresh token');
     }
-    const session = await this.prisma.authSession.findUnique({
-      where: { id: sessionId },
-      include: { user: true },
-    });
+    const session = await this.prisma.orm.public.AuthSession
+      .include('user')
+      .first({ id: sessionId });
     if (
       !session ||
       session.revokedAt ||
       session.expiresAt <= new Date() ||
-      session.user.status !== UserStatus.ACTIVE ||
+      session.user.status !== 'ACTIVE' ||
       !(await argon2.verify(session.refreshTokenHash, secret))
     ) {
       throw new UnauthorizedException('Invalid or expired refresh token');
@@ -99,14 +100,13 @@ export class AuthService {
 
     const nextSecret = randomBytes(48).toString('base64url');
     const nextHash = await argon2.hash(nextSecret);
-    const rotated = await this.prisma.authSession.updateMany({
-      where: { id: session.id, refreshTokenHash: session.refreshTokenHash },
-      data: {
+    const rotated = await this.prisma.orm.public.AuthSession
+      .where({ id: session.id, refreshTokenHash: session.refreshTokenHash })
+      .updateAndCount({
         refreshTokenHash: nextHash,
         expiresAt: this.refreshExpiry(),
         lastUsedAt: new Date(),
-      },
-    });
+      });
     if (rotated.count !== 1) {
       throw new UnauthorizedException('Refresh token has already been used');
     }
@@ -125,9 +125,8 @@ export class AuthService {
     if (!sessionId || !secret || extra.length > 0 || !isUUID(sessionId)) {
       throw new UnauthorizedException('Invalid refresh token');
     }
-    const session = await this.prisma.authSession.findUnique({
-      where: { id: sessionId },
-    });
+    const session = await this.prisma.orm.public.AuthSession
+      .first({ id: sessionId });
     if (
       !session ||
       session.revokedAt ||
@@ -135,22 +134,18 @@ export class AuthService {
     ) {
       throw new UnauthorizedException('Invalid refresh token');
     }
-    await this.prisma.authSession.update({
-      where: { id: session.id },
-      data: { revokedAt: new Date() },
-    });
+    await this.prisma.orm.public.AuthSession
+      .where({ id: session.id })
+      .update({ revokedAt: new Date() });
     return { success: true };
   }
 
   private async createSession(userId: string, username: string) {
     const secret = randomBytes(48).toString('base64url');
-    const session = await this.prisma.authSession.create({
-      data: {
-        userId,
-        refreshTokenHash: await argon2.hash(secret),
-        expiresAt: this.refreshExpiry(),
-      },
-      select: { id: true },
+    const session = await this.prisma.orm.public.AuthSession.create({
+      userId,
+      refreshTokenHash: await argon2.hash(secret),
+      expiresAt: this.refreshExpiry(),
     });
     return {
       accessToken: await this.jwt.signAsync({ sub: userId, username }),

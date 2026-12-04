@@ -11,7 +11,9 @@ export class HealthController {
   @ApiOperation({ summary: 'Check API and database readiness' })
   async check() {
     try {
-      await this.prisma.$queryRaw`SELECT 1`;
+      await this.prisma.client.execute(
+        this.prisma.client.raw.sql`SELECT 1`.affectedCount().build(),
+      );
       return { status: 'ok', database: 'ok', timestamp: new Date().toISOString() };
     } catch {
       throw new ServiceUnavailableException({

@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { PaginationDto, paginated, pagination } from './pagination.dto';
+import { PaginationDto, paginated, pagination } from '../common/pagination.dto';
 import { PrismaService } from '../database/prisma.service';
 
 @Injectable()
@@ -7,18 +7,25 @@ export class CategoriesService {
   constructor(private readonly prisma: PrismaService) {}
 
   async list(query: PaginationDto) {
-    const where = query.search
-      ? { name: { contains: query.search, mode: 'insensitive' as const } }
-      : {};
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.category.findMany({
-        where,
-        ...pagination(query.page, query.limit),
-        orderBy: { name: 'asc' },
-        include: { parent: true, _count: { select: { publications: true } } },
-      }),
-      this.prisma.category.count({ where }),
+    let collection = this.prisma.orm.public.Category;
+    if (query.search) {
+      const term = `%${query.search}%`;
+      collection = collection.where((c) => c.name.ilike(term));
+    }
+    const [rows, total] = await Promise.all([
+      collection
+        .orderBy((c) => c.name.asc())
+        .offset(pagination(query.page, query.limit).skip)
+        .limit(pagination(query.page, query.limit).take)
+        .include('parent')
+        .include('publications', (p) => p.count())
+        .all(),
+      collection.aggregate((a) => ({ total: a.count() })),
     ]);
-    return paginated(data, total, query.page, query.limit);
+    const data = rows.map(({ publications, ...category }) => ({
+      ...category,
+      _count: { publications },
+    }));
+    return paginated(data, total.total, query.page, query.limit);
   }
 }
