@@ -1,7 +1,7 @@
 import { Transform, Type } from 'class-transformer';
 import { IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
-import { PublicationType } from '@prisma/client';
 import { PaginationDto } from '../../common/pagination.dto';
+import { PublicationType } from '../../common/prisma-enums';
 
 export class PublicationQueryDto extends PaginationDto {
   @IsOptional()

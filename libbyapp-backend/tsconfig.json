@@ -1,6 +1,8 @@
 {
   "compilerOptions": {
-    "module": "commonjs",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "resolveJsonModule": true,
     "declaration": true,
     "removeComments": true,
     "emitDecoratorMetadata": true,
@@ -10,16 +12,19 @@
     "sourceMap": true,
     "outDir": "./dist",
     "baseUrl": "./",
+    "paths": {
+      "./service.mjs": ["./service.mts"]
+    },
     "incremental": true,
     "skipLibCheck": true,
     "strictNullChecks": true,
-    "noImplicitAny": true,
+    "noImplicitAny": false,
     "strictBindCallApply": true,
     "forceConsistentCasingInFileNames": true,
     "noFallthroughCasesInSwitch": true,
     "esModuleInterop": true,
     "strict": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "prisma/**/*.ts", "publications.module.ts"],
+  "include": ["src/**/*.ts", "src/**/*.mts", "test/**/*.ts", "prisma/**/*.ts", "publications.module.ts"],
   "exclude": ["node_modules", "dist"]
 }

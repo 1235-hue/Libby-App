@@ -1,12 +1,16 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from './db';
 
 @Injectable()
-export class PrismaService
-  extends PrismaClient
-  implements OnModuleDestroy
-{
+export class PrismaService implements OnModuleDestroy {
+  /** The Prisma ORM 8 client: read `client.orm.public.<Model>`. */
+  readonly client = prisma;
+
+  get orm() {
+    return this.client.orm;
+  }
+
   async onModuleDestroy(): Promise<void> {
-    await this.$disconnect();
+    await this.client.close();
   }
 }

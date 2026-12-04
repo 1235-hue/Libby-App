@@ -1,7 +1,8 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { PublicationStatus, PublicationType, Prisma } from '@prisma/client';
 import { isUUID } from 'class-validator';
+import { or } from '@prisma/orm-postgres/orm-client';
 import { pagination } from '../common/pagination.dto';
+import { PublicationType } from '../common/prisma-enums';
 import { PrismaService } from '../database/prisma.service';
 import { PublicationQueryDto } from './dto/publication-query.dto';
 
@@ -10,32 +11,30 @@ export class PublicationsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async list(query: PublicationQueryDto) {
-    const where: Prisma.PublicationWhereInput = {
-      status: PublicationStatus.PUBLISHED,
-      ...(query.type ? { type: query.type } : {}),
-      ...(query.language ? { languageCode: query.language } : {}),
-      ...(query.category
-        ? { categories: { some: { category: { slug: query.category } } } }
-        : {}),
-      ...(query.search
-        ? {
-            OR: [
-              { title: { contains: query.search, mode: 'insensitive' } },
-              { subtitle: { contains: query.search, mode: 'insensitive' } },
-              { description: { contains: query.search, mode: 'insensitive' } },
-            ],
-          }
-        : {}),
-    };
-    const [publications, total] = await this.prisma.$transaction([
-      this.prisma.publication.findMany({
-        where,
-        ...pagination(query.page, query.limit),
-        orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }],
-        include: this.publicationSummary,
-      }),
-      this.prisma.publication.count({ where }),
+    const collection = this.publishedCollection(query);
+    const [publications, total] = await Promise.all([
+      collection
+        .orderBy((p) => [p.publishedAt.desc(), p.id.asc()])
+        .offset(pagination(query.page, query.limit).skip)
+        .limit(pagination(query.page, query.limit).take)
+        .include('language')
+        .include('authors', (a) =>
+          a
+            .orderBy((pa) => pa.position.asc())
+            .include('author', (au) => au.select('id', 'name', 'slug')),
+        )
+        .include('media', (m) =>
+          m.where({ role: 'COVER' }).orderBy((mm) => mm.createdAt.desc()),
+        )
+        .include('categories', (c) =>
+          c.orderBy((cc) => cc.category.name.asc()).include('category'),
+        )
+        .include('tags', (t) => t.include('tag'))
+        .include('reviews', (r) => r.count())
+        .all(),
+      collection.aggregate((a) => ({ total: a.count() })),
     ]);
+    const count = total.total;
     const data = publications.map((publication) => {
       const author = publication.authors[0]?.author;
       const kind =
@@ -52,13 +51,13 @@ export class PublicationsService {
         author: author?.name ?? 'Independent creator',
         authorId: author?.id ?? '',
         kind,
-        category:
-          publication.categories[0]?.category.name ?? 'Uncategorized',
+        category: publication.categories[0]?.category.name ?? 'Uncategorized',
         language: publication.language.name,
         minutes: publication.estimatedMinutes ?? 0,
-        price: publication.priceMinor && publication.priceMinor > 0
-          ? 'Premium'
-          : 'Free',
+        price:
+          publication.priceMinor && publication.priceMinor > 0
+            ? 'Premium'
+            : 'Free',
         description: publication.description ?? '',
         cover: publication.media[0]?.url ?? '',
       };
@@ -68,48 +67,70 @@ export class PublicationsService {
       meta: {
         page: query.page,
         limit: query.limit,
-        total,
-        totalPages: Math.ceil(total / query.limit),
+        total: count,
+        totalPages: Math.ceil(count / query.limit),
       },
     };
   }
 
   async findBySlugOrId(identifier: string) {
-    const publication = await this.prisma.publication.findFirst({
-      where: {
-        status: PublicationStatus.PUBLISHED,
-        OR: [
-          { slug: identifier },
-          ...(isUUID(identifier) ? [{ id: identifier }] : []),
-        ],
-      },
-      include: {
-        ...this.publicationSummary,
-        chapters: {
-          select: { id: true, title: true, position: true, wordCount: true },
-          orderBy: { position: 'asc' },
-        },
-      },
-    });
+    const predicates: Array<ReturnType<never>> = [];
+    void predicates;
+    let lookup = this.publishedCollection({} as PublicationQueryDto);
+    if (isUUID(identifier)) {
+      lookup = lookup.where((p) =>
+        or(p.slug.eq(identifier), p.id.eq(identifier)),
+      );
+    } else {
+      lookup = lookup.where((p) => p.slug.eq(identifier));
+    }
+    const publication = await lookup
+      .include('language')
+      .include('authors', (a) =>
+        a
+          .orderBy((pa) => pa.position.asc())
+          .include('author', (au) => au.select('id', 'name', 'slug')),
+      )
+      .include('media', (m) =>
+        m.where({ role: 'COVER' }).orderBy((mm) => mm.createdAt.desc()),
+      )
+      .include('categories', (c) =>
+        c.orderBy((cc) => cc.category.name.asc()).include('category'),
+      )
+      .include('tags', (t) => t.include('tag'))
+      .include('reviews', (r) => r.count())
+      .include('chapters', (ch) =>
+        ch
+          .select('id', 'title', 'position', 'wordCount')
+          .orderBy((c) => c.position.asc()),
+      )
+      .first();
     if (!publication) throw new NotFoundException('Publication not found');
-    return publication;
+    const { reviews, ...rest } = publication;
+    return { ...rest, _count: { reviews } };
   }
 
-  private readonly publicationSummary = {
-    language: true,
-    authors: {
-      include: { author: { select: { id: true, name: true, slug: true } } },
-      orderBy: { position: 'asc' as const },
-    },
-    media: {
-      where: { role: 'COVER' as const },
-      orderBy: { createdAt: 'desc' as const },
-    },
-    categories: {
-      include: { category: true },
-      orderBy: { category: { name: 'asc' as const } },
-    },
-    tags: { include: { tag: true } },
-    _count: { select: { reviews: true } },
-  } satisfies Prisma.PublicationInclude;
+  private publishedCollection(query: PublicationQueryDto) {
+    let filtered = this.prisma.orm.public.Publication.where({
+      status: 'PUBLISHED',
+    });
+    if (query.type) filtered = filtered.where({ type: query.type });
+    if (query.language) filtered = filtered.where({ languageCode: query.language });
+    if (query.category) {
+      filtered = filtered.where((p) =>
+        p.categories.some((pc) => pc.category.slug.eq(query.category)),
+      );
+    }
+    if (query.search) {
+      const term = `%${query.search}%`;
+      filtered = filtered.where((p) =>
+        or(
+          p.title.ilike(term),
+          p.subtitle.ilike(term),
+          p.description.ilike(term),
+        ),
+      );
+    }
+    return filtered;
+  }
 }

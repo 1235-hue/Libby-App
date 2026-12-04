@@ -3,7 +3,6 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { PublicationStatus, Prisma } from '@prisma/client';
 import { PaginationDto, paginated, pagination } from '../common/pagination.dto';
 import { PrismaService } from '../database/prisma.service';
 import { UpdateReadingProgressDto } from './dto/update-reading-progress.dto';
@@ -13,29 +12,22 @@ export class ReadingProgressService {
   constructor(private readonly prisma: PrismaService) {}
 
   async list(userId: string, query: PaginationDto) {
-    const where: Prisma.ReadingProgressWhereInput = {
-      userId,
-      ...(query.search
-        ? {
-            publication: {
-              title: { contains: query.search, mode: 'insensitive' },
-            },
-          }
-        : {}),
-    };
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.readingProgress.findMany({
-        where,
-        ...pagination(query.page, query.limit),
-        orderBy: { lastReadAt: 'desc' },
-        include: {
-          publication: { select: { id: true, slug: true, title: true } },
-          currentChapter: { select: { id: true, title: true, position: true } },
-        },
-      }),
-      this.prisma.readingProgress.count({ where }),
+    let collection = this.prisma.orm.public.ReadingProgress.where({ userId });
+    if (query.search) {
+      const term = `%${query.search}%`;
+      collection = collection.where((p) => p.publication.title.ilike(term));
+    }
+    const [rows, total] = await Promise.all([
+      collection
+        .orderBy((p) => p.lastReadAt.desc())
+        .offset(pagination(query.page, query.limit).skip)
+        .limit(pagination(query.page, query.limit).take)
+        .include('publication', (p) => p.select('id', 'slug', 'title'))
+        .include('currentChapter', (c) => c.select('id', 'title', 'position'))
+        .all(),
+      collection.aggregate((a) => ({ total: a.count() })),
     ]);
-    return paginated(data, total, query.page, query.limit);
+    return paginated(rows, total.total, query.page, query.limit);
   }
 
   async update(
@@ -43,10 +35,9 @@ export class ReadingProgressService {
     publicationId: string,
     input: UpdateReadingProgressDto,
   ) {
-    const publication = await this.prisma.publication.findFirst({
-      where: { id: publicationId, status: PublicationStatus.PUBLISHED },
-      select: { id: true, pageCount: true },
-    });
+    const publication = await this.prisma.orm.public.Publication
+      .where({ id: publicationId, status: 'PUBLISHED' })
+      .first();
     if (!publication) throw new NotFoundException('Published work not found');
     if (
       input.currentPage !== undefined &&
@@ -58,28 +49,26 @@ export class ReadingProgressService {
       );
     }
     if (input.currentChapterId) {
-      const chapter = await this.prisma.publicationChapter.findFirst({
-        where: { id: input.currentChapterId, publicationId },
-        select: { id: true },
-      });
+      const chapter = await this.prisma.orm.public.PublicationChapter
+        .where({ id: input.currentChapterId, publicationId })
+        .first();
       if (!chapter) {
-        throw new NotFoundException('Chapter does not belong to this publication');
+        throw new NotFoundException(
+          'Chapter does not belong to this publication',
+        );
       }
     }
     const now = new Date();
-    return this.prisma.readingProgress.upsert({
-      where: { userId_publicationId: { userId, publicationId } },
-      create: {
-        userId,
-        publicationId,
-        ...input,
-        lastReadAt: now,
-      },
-      update: { ...input, lastReadAt: now },
-      include: {
-        publication: { select: { id: true, slug: true, title: true } },
-        currentChapter: { select: { id: true, title: true, position: true } },
-      },
-    });
+    return this.prisma.orm.public.ReadingProgress
+      .where({ userId, publicationId })
+      .upsert({
+        create: {
+          userId,
+          publicationId,
+          ...input,
+          lastReadAt: now,
+        },
+        update: { ...input, lastReadAt: now },
+      });
   }
 }
