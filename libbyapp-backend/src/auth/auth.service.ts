@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { UserStatus } from '@prisma/client';
+import { UserStatus } from '../database/prisma-client';
 import { isUUID } from 'class-validator';
 import * as argon2 from 'argon2';
 import { randomBytes } from 'node:crypto';
@@ -46,7 +46,7 @@ export class AuthService {
           'code' in error &&
           error.code === 'P2002'
         ) {
-          throw new ConflictException(ZZ'Email or username is already registered');
+          throw new ConflictException('Email or username is already registered');
         }
         throw error;
       });
