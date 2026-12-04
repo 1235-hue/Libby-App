@@ -46,7 +46,7 @@ export class AuthService {
           'code' in error &&
           error.code === 'P2002'
         ) {
-          throw new ConflictException(ZZ'Email or username is already registered');
+          throw new ConflictException('Email or username is already registered');
         }
         throw error;
       });

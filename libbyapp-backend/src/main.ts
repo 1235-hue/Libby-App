@@ -6,9 +6,16 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import type { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
+import service from './service.mjs';
 import { HttpExceptionFilter } from './common/http-exception.filter';
 
 async function bootstrap(): Promise<void> {
+  // Compute: configuration arrives through the service, not from files.
+  const loaded = service.load() as any;
+  const serviceInput = service.input() as any;
+  process.env.FRONTEND_ORIGIN = serviceInput.FRONTEND_ORIGIN;
+  process.env.JWT_ACCESS_SECRET = serviceInput.JWT_ACCESS_SECRET.expose();
+  process.env.DATABASE_URL = loaded.db.url;
   const app = await NestFactory.create(AppModule);
   const config = app.get(ConfigService);
   const origins = config
@@ -54,7 +61,7 @@ async function bootstrap(): Promise<void> {
   );
   app.enableShutdownHooks();
 
-  await app.listen(config.getOrThrow<number>('PORT'));
+  await app.listen(service.port());
 }
 
 void bootstrap();
