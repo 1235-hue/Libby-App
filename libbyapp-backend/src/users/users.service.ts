@@ -3,7 +3,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { UserStatus } from '@prisma/client';
+import { UserStatus } from '../common/enums';
 import { PrismaService } from '../database/prisma.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 
@@ -12,17 +12,11 @@ export class UsersService {
   constructor(private readonly prisma: PrismaService) {}
 
   async getMe(userId: string) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: {
-        id: true,
-        username: true,
-        email: true,
-        createdAt: true,
-        profile: true,
-        preferences: true,
-      },
-    });
+    const user = await this.prisma.user
+      .select('id', 'username', 'email', 'createdAt')
+      .include('profile')
+      .include('preferences')
+      .first({ id: userId });
     if (!user) throw new NotFoundException('User not found');
     return user;
   }
@@ -31,10 +25,16 @@ export class UsersService {
     if (Object.keys(input).length === 0) {
       throw new UnprocessableEntityException('At least one profile field is required');
     }
-    return this.prisma.userProfile.upsert({
-      where: { userId },
-      create: { userId, displayName: input.displayName ?? 'Reader', ...input },
-      update: input,
+    const existing = await this.prisma.userProfile
+      .where({ userId })
+      .first();
+    if (existing) {
+      return this.prisma.userProfile.where({ userId }).update(input);
+    }
+    return this.prisma.userProfile.create({
+      userId,
+      displayName: input.displayName ?? 'Reader',
+      ...input,
     });
   }
 
@@ -42,20 +42,22 @@ export class UsersService {
     if (followerId === followingId) {
       throw new UnprocessableEntityException('You cannot follow yourself');
     }
-    const target = await this.prisma.user.findFirst({
-      where: { id: followingId, status: UserStatus.ACTIVE },
-      select: { id: true },
-    });
+    const target = await this.prisma.user
+      .where({ id: followingId, status: UserStatus.ACTIVE })
+      .select('id')
+      .first();
     if (!target) throw new NotFoundException('Reader not found');
-    return this.prisma.userFollow.upsert({
-      where: { followerId_followingId: { followerId, followingId } },
-      create: { followerId, followingId },
-      update: {},
-    });
+    const existing = await this.prisma.userFollow
+      .where({ followerId, followingId })
+      .first();
+    if (existing) return existing;
+    return this.prisma.userFollow.create({ followerId, followingId });
   }
 
   async unfollow(followerId: string, followingId: string): Promise<{ success: true }> {
-    await this.prisma.userFollow.deleteMany({ where: { followerId, followingId } });
+    await this.prisma.userFollow
+      .where({ followerId, followingId })
+      .deleteAll();
     return { success: true };
   }
 }

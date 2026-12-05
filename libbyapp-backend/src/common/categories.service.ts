@@ -7,18 +7,25 @@ export class CategoriesService {
   constructor(private readonly prisma: PrismaService) {}
 
   async list(query: PaginationDto) {
-    const where = query.search
-      ? { name: { contains: query.search, mode: 'insensitive' as const } }
-      : {};
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.category.findMany({
-        where,
-        ...pagination(query.page, query.limit),
-        orderBy: { name: 'asc' },
-        include: { parent: true, _count: { select: { publications: true } } },
-      }),
-      this.prisma.category.count({ where }),
+    const filtered = query.search
+      ? this.prisma.category.where((category) =>
+          category.name.ilike(`%${query.search}%`),
+        )
+      : this.prisma.category;
+    const [data, total] = await Promise.all([
+      filtered
+        .offset((query.page - 1) * query.limit)
+        .limit(query.limit)
+        .orderBy((category) => category.name.asc())
+        .include('parent')
+        .include('publications', (publications) => publications.count())
+        .all(),
+      filtered.aggregate((aggregate) => ({ total: aggregate.count() })),
     ]);
-    return paginated(data, total, query.page, query.limit);
+    const rows = data.map(({ publications, ...category }) => ({
+      ...category,
+      _count: { publications },
+    }));
+    return paginated(rows, total.total, query.page, query.limit);
   }
 }

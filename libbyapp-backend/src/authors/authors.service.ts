@@ -7,36 +7,56 @@ export class AuthorsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async list(query: PaginationDto) {
-    const where = query.search
-      ? { name: { contains: query.search, mode: 'insensitive' as const } }
-      : {};
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.author.findMany({
-        where,
-        ...pagination(query.page, query.limit),
-        orderBy: { name: 'asc' },
-        include: {
-          _count: { select: { followers: true, publications: true } },
-        },
-      }),
-      this.prisma.author.count({ where }),
+    const filtered = query.search
+      ? this.prisma.author.where((author) =>
+          author.name.ilike(`%${query.search}%`),
+        )
+      : this.prisma.author;
+    const [data, total] = await Promise.all([
+      filtered
+        .offset((query.page - 1) * query.limit)
+        .limit(query.limit)
+        .orderBy((author) => author.name.asc())
+        .include('followers', (followers) => followers.count())
+        .include('publications', (publications) => publications.count())
+        .all(),
+      filtered.aggregate((aggregate) => ({ total: aggregate.count() })),
     ]);
-    return paginated(data, total, query.page, query.limit);
+    const rows = data.map(({ followers, publications, ...author }) => ({
+      ...author,
+      _count: { followers, publications },
+    }));
+    return paginated(rows, total.total, query.page, query.limit);
   }
 
   async findBySlug(slug: string) {
-    const author = await this.prisma.author.findUnique({
-      where: { slug },
-      include: {
-        publications: {
-          where: { publication: { status: 'PUBLISHED' } },
-          include: { publication: { include: { media: { where: { role: 'COVER' } } } } },
-          orderBy: { position: 'asc' },
-        },
-        _count: { select: { followers: true, publications: true } },
-      },
-    });
+    const author = await this.prisma.author
+      .where({ slug })
+      .include('publications', (publicationAuthor) =>
+        publicationAuthor
+          .where((pa) => pa.publication.some((p) => p.status.eq('PUBLISHED')))
+          .orderBy((pa) => pa.position.asc())
+          .include('publication', (publication) =>
+            publication.include('media', (media) =>
+              media
+                .where({ role: 'COVER' })
+                .orderBy((m) => m.createdAt.desc()),
+            ),
+          ),
+      )
+      .first();
     if (!author) throw new NotFoundException('Author not found');
-    return author;
+    const [followers, publications] = await Promise.all([
+      this.prisma.authorFollow
+        .where({ authorId: author.id })
+        .aggregate((aggregate) => ({ total: aggregate.count() })),
+      this.prisma.publicationAuthor
+        .where({ authorId: author.id })
+        .aggregate((aggregate) => ({ total: aggregate.count() })),
+    ]);
+    return {
+      ...author,
+      _count: { followers: followers.total, publications: publications.total },
+    };
   }
 }

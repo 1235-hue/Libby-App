@@ -1,4 +1,15 @@
-import { NonSharedBuffer } from "node:buffer";
+import {
+  Catch,
+  HttpException,
+  HttpStatus,
+  Logger,
+} from '@nestjs/common';
+import type { ArgumentsHost, ExceptionFilter } from '@nestjs/common';
+import type { Request, Response } from 'express';
+
+@Catch()
+export class HttpExceptionFilter implements ExceptionFilter {
+  private readonly logger = new Logger(HttpExceptionFilter.name);
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const context = host.switchToHttp();
@@ -11,7 +22,7 @@ import { NonSharedBuffer } from "node:buffer";
 
     if (!(exception instanceof HttpException)) {
       this.logger.error(
-        `Unhandled excep tion for ${request.method} ${request.url}`,
+        `Unhandled exception for ${request.method} ${request.url}`,
         exception instanceof Error ? exception.stack : String(exception),
       );
     }
@@ -20,7 +31,7 @@ import { NonSharedBuffer } from "node:buffer";
       exception instanceof HttpException ? exception.getResponse() : undefined;
     const rawMessage =
       typeof exceptionResponse === 'object' &&
-      exceptionResponse !== null &&  
+      exceptionResponse !== null &&
       'message' in exceptionResponse
         ? exceptionResponse.message
         : undefined;
@@ -39,7 +50,7 @@ import { NonSharedBuffer } from "node:buffer";
 
     response.status(status).json({
       statusCode: status,
-      message,         
+      message,
       ...(Array.isArray(rawMessage) ? { errors: rawMessage } : {}),
       ...(typeof exceptionResponse === 'object' &&
       exceptionResponse !== null &&

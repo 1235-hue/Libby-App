@@ -1,18 +1,17 @@
 import 'reflect-metadata';
 import { ValidationPipe } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import type { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { HttpExceptionFilter } from './common/http-exception.filter';
+import service from '../service.mjs';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
-  const config = app.get(ConfigService);
-  const origins = config
-    .getOrThrow<string>('FRONTEND_ORIGIN')
+  const input = service.input();
+  const origins = input.frontendOrigin
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean);
@@ -54,7 +53,7 @@ async function bootstrap(): Promise<void> {
   );
   app.enableShutdownHooks();
 
-  await app.listen(config.getOrThrow<number>('PORT'));
+  await app.listen(service.port(), '0.0.0.0');
 }
 
 void bootstrap();

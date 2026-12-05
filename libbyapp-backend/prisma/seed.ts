@@ -1,17 +1,37 @@
 import 'dotenv/config';
+import postgres from '@prisma/orm-postgres/runtime';
+import { contractFromJson } from '@prisma/orm-postgres/static';
+import type { Contract } from '../src/prisma/contract.js';
+import contractJson from '../src/prisma/contract.json';
+import * as argon2 from 'argon2';
 import {
   ActivityType,
   AuthorRole,
   MediaRole,
   PlaylistVisibility,
-  PrismaClient,
   PublicationStatus,
   PublicationType,
   Visibility,
-} from '@prisma/client';
-import * as argon2 from 'argon2';
+} from '../src/common/enums';
 
-const prisma = new PrismaClient();
+const db = postgres({
+  contract: contractFromJson<Contract>(contractJson),
+  url: process.env['DATABASE_URL']!,
+});
+
+/** Finds a row by its unique key, updates it when it exists, creates it otherwise. */
+async function upsertBy<T>(
+  find: () => Promise<T | null>,
+  create: () => Promise<T>,
+  update: (existing: T) => Promise<unknown>,
+): Promise<T> {
+  const existing = await find();
+  if (existing) {
+    await update(existing);
+    return existing;
+  }
+  return create();
+}
 
 const demoUsers = [
   {
@@ -154,33 +174,41 @@ async function seed(): Promise<void> {
   const passwordHash = await argon2.hash(demoPassword);
   const users = new Map<string, { id: string; username: string }>();
   for (const demoUser of demoUsers) {
-    const user = await prisma.user.upsert({
-      where: { email: demoUser.email },
-      update: {
-        passwordHash,
-        profile: {
-          upsert: {
-            create: { displayName: demoUser.displayName, countryCode: demoUser.countryCode },
-            update: { displayName: demoUser.displayName, countryCode: demoUser.countryCode },
-          },
-        },
-        preferences: { upsert: { create: {}, update: {} } },
-      },
-      create: {
-        email: demoUser.email,
-        username: demoUser.username,
-        passwordHash,
-        profile: {
-          create: {
+    const user = await upsertBy(
+      () => db.orm.public.User.where({ email: demoUser.email }).first(),
+      () =>
+        db.orm.public.User.create({
+          email: demoUser.email,
+          username: demoUser.username,
+          passwordHash,
+        }),
+      (existing) =>
+        db.orm.public.User
+          .where({ id: existing.id })
+          .update({ passwordHash }),
+    );
+    await upsertBy(
+      () => db.orm.public.UserProfile.where({ userId: user.id }).first(),
+      () =>
+        db.orm.public.UserProfile.create({
+          userId: user.id,
+          displayName: demoUser.displayName,
+          countryCode: demoUser.countryCode,
+        }),
+      () =>
+        db.orm.public.UserProfile
+          .where({ userId: user.id })
+          .update({
             displayName: demoUser.displayName,
             countryCode: demoUser.countryCode,
-          },
-        },
-        preferences: { create: {} },
-      },
-      select: { id: true, username: true },
-    });
-    users.set(demoUser.username, user);
+          }),
+    );
+    await upsertBy(
+      () => db.orm.public.UserPreference.where({ userId: user.id }).first(),
+      () => db.orm.public.UserPreference.create({ userId: user.id }),
+      () => db.orm.public.UserPreference.where({ userId: user.id }).update({}),
+    );
+    users.set(demoUser.username, { id: user.id, username: user.username });
   }
 
   for (const language of [
@@ -190,139 +218,179 @@ async function seed(): Promise<void> {
     { code: 'fr', name: 'French' },
     { code: 'sw', name: 'Swahili' },
   ]) {
-    await prisma.language.upsert({
-      where: { code: language.code },
-      create: language,
-      update: { name: language.name },
-    });
+    await upsertBy(
+      () => db.orm.public.Language.first({ code: language.code }),
+      () => db.orm.public.Language.create(language),
+      () =>
+        db.orm.public.Language
+          .where({ code: language.code })
+          .update({ name: language.name }),
+    );
   }
 
   const authors = new Map<string, { id: string }>();
   for (const authorData of demoAuthors) {
-    const author = await prisma.author.upsert({
-      where: { slug: authorData.slug },
-      create: authorData,
-      update: { name: authorData.name, bio: authorData.bio, countryCode: authorData.countryCode },
-      select: { id: true },
-    });
-    authors.set(authorData.slug, author);
+    const author = await upsertBy(
+      () => db.orm.public.Author.where({ slug: authorData.slug }).first(),
+      () => db.orm.public.Author.create(authorData),
+      () =>
+        db.orm.public.Author.where({ slug: authorData.slug }).update({
+          name: authorData.name,
+          bio: authorData.bio,
+          countryCode: authorData.countryCode,
+        }),
+    );
+    authors.set(authorData.slug, { id: author.id });
   }
 
   const categories = new Map<string, { id: string }>();
   for (const categoryData of demoCategories) {
-    const category = await prisma.category.upsert({
-      where: { slug: categoryData.slug },
-      create: categoryData,
-      update: { name: categoryData.name },
-      select: { id: true },
-    });
-    categories.set(categoryData.slug, category);
+    const category = await upsertBy(
+      () => db.orm.public.Category.where({ slug: categoryData.slug }).first(),
+      () => db.orm.public.Category.create(categoryData),
+      () =>
+        db.orm.public.Category
+          .where({ slug: categoryData.slug })
+          .update({ name: categoryData.name }),
+    );
+    categories.set(categoryData.slug, { id: category.id });
   }
 
   const tags = new Map<string, { id: string }>();
   for (const tagData of demoTags) {
-    const tag = await prisma.tag.upsert({
-      where: { slug: tagData.slug },
-      create: tagData,
-      update: { name: tagData.name },
-      select: { id: true },
-    });
-    tags.set(tagData.slug, tag);
+    const tag = await upsertBy(
+      () => db.orm.public.Tag.where({ slug: tagData.slug }).first(),
+      () => db.orm.public.Tag.create(tagData),
+      () =>
+        db.orm.public.Tag.where({ slug: tagData.slug }).update({
+          name: tagData.name,
+        }),
+    );
+    tags.set(tagData.slug, { id: tag.id });
   }
 
   const publications = new Map<string, { id: string }>();
   for (const publicationData of demoPublications) {
     const { authorSlug, categorySlugs, tagSlugs, ...publicationFields } = publicationData;
-    const publication = await prisma.publication.upsert({
-      where: { slug: publicationData.slug },
-      create: {
-        ...publicationFields,
-        status: PublicationStatus.PUBLISHED,
-        publishedAt: new Date('2025-06-15T00:00:00.000Z'),
-      },
-      update: {
-        ...publicationFields,
-        status: PublicationStatus.PUBLISHED,
-        publishedAt: new Date('2025-06-15T00:00:00.000Z'),
-      },
-      select: { id: true },
-    });
-    publications.set(publicationData.slug, publication);
+    const publication = await upsertBy(
+      () =>
+        db.orm.public.Publication
+          .where({ slug: publicationData.slug })
+          .first(),
+      () =>
+        db.orm.public.Publication.create({
+          ...publicationFields,
+          type: publicationData.type,
+          status: PublicationStatus.PUBLISHED,
+          publishedAt: new Date('2025-06-15T00:00:00.000Z'),
+        }),
+      () =>
+        db.orm.public.Publication
+          .where({ slug: publicationData.slug })
+          .update({
+            ...publicationFields,
+            type: publicationData.type,
+            status: PublicationStatus.PUBLISHED,
+            publishedAt: new Date('2025-06-15T00:00:00.000Z'),
+          }),
+    );
+    publications.set(publicationData.slug, { id: publication.id });
 
     const author = authors.get(authorSlug);
     if (!author) throw new Error(`Missing seeded author: ${authorSlug}`);
-    await prisma.publicationAuthor.upsert({
-      where: {
-        publicationId_authorId_role: {
+    await upsertBy(
+      () =>
+        db.orm.public.PublicationAuthor
+          .where({
+            publicationId: publication.id,
+            authorId: author.id,
+            role: AuthorRole.AUTHOR,
+          })
+          .first(),
+      () =>
+        db.orm.public.PublicationAuthor.create({
           publicationId: publication.id,
           authorId: author.id,
           role: AuthorRole.AUTHOR,
-        },
-      },
-      create: {
-        publicationId: publication.id,
-        authorId: author.id,
-        role: AuthorRole.AUTHOR,
-      },
-      update: {},
-    });
+        }),
+      () => Promise.resolve(),
+    );
 
     for (const categorySlug of categorySlugs) {
       const category = categories.get(categorySlug);
       if (!category) throw new Error(`Missing seeded category: ${categorySlug}`);
-      await prisma.publicationCategory.upsert({
-        where: {
-          publicationId_categoryId: {
+      await upsertBy(
+        () =>
+          db.orm.public.PublicationCategory
+            .where({ publicationId: publication.id, categoryId: category.id })
+            .first(),
+        () =>
+          db.orm.public.PublicationCategory.create({
             publicationId: publication.id,
             categoryId: category.id,
-          },
-        },
-        create: { publicationId: publication.id, categoryId: category.id },
-        update: {},
-      });
+          }),
+        () => Promise.resolve(),
+      );
     }
 
     for (const tagSlug of tagSlugs) {
       const tag = tags.get(tagSlug);
       if (!tag) throw new Error(`Missing seeded tag: ${tagSlug}`);
-      await prisma.publicationTag.upsert({
-        where: {
-          publicationId_tagId: { publicationId: publication.id, tagId: tag.id },
-        },
-        create: { publicationId: publication.id, tagId: tag.id },
-        update: {},
-      });
+      await upsertBy(
+        () =>
+          db.orm.public.PublicationTag
+            .where({ publicationId: publication.id, tagId: tag.id })
+            .first(),
+        () =>
+          db.orm.public.PublicationTag.create({
+            publicationId: publication.id,
+            tagId: tag.id,
+          }),
+        () => Promise.resolve(),
+      );
     }
 
-    await prisma.mediaAsset.upsert({
-      where: { providerAssetId: `demo-cover-${publicationData.slug}` },
-      create: {
-        publicationId: publication.id,
-        role: MediaRole.COVER,
-        url: `https://placehold.co/600x900/png?text=${encodeURIComponent(publicationData.title)}`,
-        provider: 'demo',
-        providerAssetId: `demo-cover-${publicationData.slug}`,
-        mimeType: 'image/png',
-        width: 600,
-        height: 900,
-      },
-      update: { publicationId: publication.id, role: MediaRole.COVER },
-    });
+    await upsertBy(
+      () =>
+        db.orm.public.MediaAsset
+          .where({ providerAssetId: `demo-cover-${publicationData.slug}` })
+          .first(),
+      () =>
+        db.orm.public.MediaAsset.create({
+          publicationId: publication.id,
+          role: MediaRole.COVER,
+          url: `https://placehold.co/600x900/png?text=${encodeURIComponent(publicationData.title)}`,
+          provider: 'demo',
+          providerAssetId: `demo-cover-${publicationData.slug}`,
+          mimeType: 'image/png',
+          width: 600,
+          height: 900,
+        }),
+      () =>
+        db.orm.public.MediaAsset
+          .where({ providerAssetId: `demo-cover-${publicationData.slug}` })
+          .update({ publicationId: publication.id, role: MediaRole.COVER }),
+    );
   }
 
   const reader = users.get('amina_reads');
   const followedReader = users.get('luca_reads');
   if (!reader || !followedReader) throw new Error('Missing seeded demo users');
-  await prisma.userFollow.upsert({
-    where: {
-      followerId_followingId: {
+  await upsertBy(
+    () =>
+      db.orm.public.UserFollow
+        .where({
+          followerId: reader.id,
+          followingId: followedReader.id,
+        })
+        .first(),
+    () =>
+      db.orm.public.UserFollow.create({
         followerId: reader.id,
         followingId: followedReader.id,
-      },
-    },
-    create: { followerId: reader.id, followingId: followedReader.id },
-    update: {},
-  });
+      }),
+    () => Promise.resolve(),
+  );
 
   const firstPublication = publications.get('the-tide-between-us');
   const researchPublication = publications.get('measuring-a-walkable-city');
@@ -330,99 +398,113 @@ async function seed(): Promise<void> {
     throw new Error('Missing seeded demo publications');
   }
 
-  await prisma.libraryEntry.upsert({
-    where: {
-      userId_publicationId: {
+  await upsertBy(
+    () =>
+      db.orm.public.LibraryEntry
+        .where({ userId: reader.id, publicationId: firstPublication.id })
+        .first(),
+    () =>
+      db.orm.public.LibraryEntry.create({
         userId: reader.id,
         publicationId: firstPublication.id,
-      },
-    },
-    create: { userId: reader.id, publicationId: firstPublication.id },
-    update: {},
-  });
-  await prisma.readingProgress.upsert({
-    where: {
-      userId_publicationId: {
+      }),
+    () => Promise.resolve(),
+  );
+  await upsertBy(
+    () =>
+      db.orm.public.ReadingProgress
+        .where({ userId: reader.id, publicationId: firstPublication.id })
+        .first(),
+    () =>
+      db.orm.public.ReadingProgress.create({
         userId: reader.id,
         publicationId: firstPublication.id,
-      },
-    },
-    create: {
-      userId: reader.id,
-      publicationId: firstPublication.id,
-      currentPage: 54,
-      percentComplete: 21.77,
-    },
-    update: { currentPage: 54, percentComplete: 21.77, lastReadAt: new Date() },
-  });
+        currentPage: 54,
+        percentComplete: '21.77',
+      }),
+    () =>
+      db.orm.public.ReadingProgress
+        .where({ userId: reader.id, publicationId: firstPublication.id })
+        .update({
+          currentPage: 54,
+          percentComplete: '21.77',
+          lastReadAt: new Date(),
+        }),
+  );
 
-  const existingPlaylist = await prisma.readingPlaylist.findFirst({
-    where: { ownerId: reader.id, name: 'Curious minds' },
-    select: { id: true },
-  });
+  const existingPlaylist = await db.orm.public.ReadingPlaylist
+    .where({ ownerId: reader.id, name: 'Curious minds' })
+    .first();
   const playlist = existingPlaylist
-    ? await prisma.readingPlaylist.update({
-        where: { id: existingPlaylist.id },
-        data: {
+    ? (await db.orm.public.ReadingPlaylist
+        .where({ id: existingPlaylist.id })
+        .update({
           description: 'Original stories and research for an open-minded reading hour.',
           visibility: PlaylistVisibility.PUBLIC,
-        },
-        select: { id: true },
-      })
-    : await prisma.readingPlaylist.create({
-        data: {
-          ownerId: reader.id,
-          name: 'Curious minds',
-          description: 'Original stories and research for an open-minded reading hour.',
-          visibility: PlaylistVisibility.PUBLIC,
-        },
-        select: { id: true },
+        }))!
+    : await db.orm.public.ReadingPlaylist.create({
+        ownerId: reader.id,
+        name: 'Curious minds',
+        description: 'Original stories and research for an open-minded reading hour.',
+        visibility: PlaylistVisibility.PUBLIC,
       });
 
   for (const [position, publication] of [
     firstPublication,
     researchPublication,
   ].entries()) {
-    await prisma.playlistItem.upsert({
-      where: {
-        playlistId_publicationId: {
+    await upsertBy(
+      () =>
+        db.orm.public.PlaylistItem
+          .where({
+            playlistId: playlist.id,
+            publicationId: publication.id,
+          })
+          .first(),
+      () =>
+        db.orm.public.PlaylistItem.create({
           playlistId: playlist.id,
           publicationId: publication.id,
-        },
-      },
-      create: { playlistId: playlist.id, publicationId: publication.id, position },
-      update: { position },
-    });
+          position,
+        }),
+      () =>
+        db.orm.public.PlaylistItem
+          .where({
+            playlistId: playlist.id,
+            publicationId: publication.id,
+          })
+          .update({ position }),
+    );
   }
 
-  await prisma.readingActivity.createMany({
-    data: [
-      {
-        id: '00000000-0000-4000-8000-000000000001',
-        userId: reader.id,
-        publicationId: firstPublication.id,
-        type: ActivityType.STARTED_READING,
-        visibility: Visibility.FOLLOWERS,
-      },
-      {
-        id: '00000000-0000-4000-8000-000000000002',
-        userId: reader.id,
-        publicationId: researchPublication.id,
-        type: ActivityType.ADDED_TO_LIBRARY,
-        visibility: Visibility.FOLLOWERS,
-      },
-    ],
-    skipDuplicates: true,
-  });
+  for (const activity of [
+    {
+      id: '00000000-0000-4000-8000-000000000001',
+      userId: reader.id,
+      publicationId: firstPublication.id,
+      type: ActivityType.STARTED_READING,
+      visibility: Visibility.FOLLOWERS,
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000002',
+      userId: reader.id,
+      publicationId: researchPublication.id,
+      type: ActivityType.ADDED_TO_LIBRARY,
+      visibility: Visibility.FOLLOWERS,
+    },
+  ]) {
+    await upsertBy(
+      () => db.orm.public.ReadingActivity.first({ id: activity.id }),
+      () => db.orm.public.ReadingActivity.create(activity),
+      () => Promise.resolve(),
+    );
+  }
 
   console.log('Seeded LibbyApp demo users, original publications, and reading data.');
+  await db.close();
 }
 
-seed()
-  .catch((error: unknown) => {
-    console.error('LibbyApp seed failed:', error);
-    process.exitCode = 1;
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+seed().catch((error: unknown) => {
+  console.error('LibbyApp seed failed:', error);
+  process.exitCode = 1;
+});

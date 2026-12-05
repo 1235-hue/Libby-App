@@ -4,19 +4,24 @@ import { JwtModule, type JwtSignOptions } from '@nestjs/jwt';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { AuthGuard } from '../common/auth.guard';
+import service from '../../service.mjs';
 
 @Module({
   imports: [
     JwtModule.registerAsync({
+      global: true,
       inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
-        secret: config.getOrThrow<string>('JWT_ACCESS_SECRET'),
-        signOptions: {
-          expiresIn: config.getOrThrow<string>(
-            'JWT_ACCESS_TTL',
-          ) as JwtSignOptions['expiresIn'],
-        },
-      }),
+      useFactory: (config: ConfigService) => {
+        const input = service.input();
+        return {
+          secret: input.jwtSecret.expose(),
+          signOptions: {
+            expiresIn: config.getOrThrow<string>(
+              'JWT_ACCESS_TTL',
+            ) as JwtSignOptions['expiresIn'],
+          },
+        };
+      },
     }),
   ],
   controllers: [AuthController],

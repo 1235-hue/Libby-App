@@ -69,7 +69,7 @@ describe('PublicationsService', () => {
         page: 2,
         limit: 5,
         search: 'cities',
-        type: PublicationType.RESEARCH, ByteLengthQueuingStrategy
+        type: PublicationType.RESEARCH, ByteLengthQueuingStrategy,
         language: 'en',
         category: 'urbanism',
       }),
