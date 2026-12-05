@@ -13,3 +13,5 @@ yarn-error.log*
 
 libbyapp-mobile/android/
 libbyapp-mobile/ios/
+.prisma-composer/
+.alchemy/

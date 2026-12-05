@@ -1,0 +1,36 @@
+{
+  "name": "libby-app",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "libbyapp-backend"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace libbyapp-backend",
+    "start": "npm run start --workspace libbyapp-backend",
+    "test": "npm run test --workspace libbyapp-backend",
+    "typecheck": "npm run typecheck --workspace libbyapp-backend"
+  },
+  "dependencies": {
+    "@prisma/composer": "0.40.0",
+    "@prisma/composer-prisma-cloud": "0.40.0",
+    "@prisma/orm-postgres": "8.0.0-rc.25",
+    "effect": "4.1.4",
+    "pg": "^8.22.0"
+  },
+  "overrides": {
+    "effect": "4.1.4",
+    "@effect/platform-bun": "4.1.4",
+    "@effect/platform-node": "4.1.4",
+    "@effect/platform-node-shared": "4.1.4"
+  },
+  "allowScripts": {
+    "argon2@0.44.0": true,
+    "esbuild@0.28.2": true,
+    "@scarf/scarf@1.4.0": true
+  },
+  "devDependencies": {
+    "@types/pg": "^8.20.0",
+    "prisma": "8.0.0-rc.35"
+  }
+}

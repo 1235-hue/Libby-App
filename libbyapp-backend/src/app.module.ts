@@ -21,9 +21,6 @@ import { UsersModule } from './users/users.module';
           .valid('development', 'test', 'production')
           .default('development'),
         PORT: Joi.number().port().default(3000),
-        FRONTEND_ORIGIN: Joi.string().min(1).required(),
-        DATABASE_URL: Joi.string().uri({ scheme: ['postgres', 'postgresql'] }).required(),
-        JWT_ACCESS_SECRET: Joi.string().min(32).required(),
         JWT_ACCESS_TTL: Joi.string()
           .pattern(/^[1-9]\d*(ms|s|m|h|d|w|y)$/)
           .default('15m'),

@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { PlaylistVisibility } from '@prisma/client';
+import { PlaylistVisibility } from '../../common/enums';
 import { IsEnum, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 export class CreatePlaylistDto {

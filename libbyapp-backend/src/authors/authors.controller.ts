@@ -19,4 +19,3 @@ export class AuthorsController {
     return this.authors.findBySlug(slug);
   }
 }
-65TUP
