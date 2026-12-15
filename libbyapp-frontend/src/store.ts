@@ -1,6 +1,16 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { ReadingClub, ReadingComment, ReadingPlaylist } from "./types";
+import type { Publication, ReadingClub, ReadingComment, ReadingPlaylist } from "./types";
+
+export interface ServerReadingHistoryItem {
+  publicationId: string;
+  slug: string;
+  title: string;
+  currentChapterId: string | null;
+  currentChapterTitle: string | null;
+  percentComplete: number;
+  lastReadAt: string;
+}
 
 interface LibbyState {
   savedIds: string[];
@@ -15,6 +25,8 @@ interface LibbyState {
   profilePublic: boolean;
   readingActivityPublic: boolean;
   currentPublicationId: string | null;
+  currentPublication: Publication | null;
+  serverReadingHistory: ServerReadingHistoryItem[];
   progress: Record<string, number>;
   bookmarks: Record<string, number[]>;
   readerTheme: "dark" | "light" | "sepia";
@@ -37,6 +49,9 @@ interface LibbyState {
   removeFromPlaylist: (playlistId: string, publicationId: string) => void;
   movePlaylistItem: (playlistId: string, publicationId: string, offset: -1 | 1) => void;
   startReading: (id: string) => void;
+  setCurrentPublication: (publication: Publication) => void;
+  setServerReadingHistory: (items: ServerReadingHistoryItem[]) => void;
+  updateServerReadingProgress: (item: ServerReadingHistoryItem) => void;
   setProgress: (id: string, value: number) => void;
   toggleBookmark: (id: string, location: number) => void;
   setReaderTheme: (theme: LibbyState["readerTheme"]) => void;
@@ -71,6 +86,8 @@ export const useLibbyStore = create<LibbyState>()(
       profilePublic: true,
       readingActivityPublic: false,
       currentPublicationId: "quiet-signal",
+      currentPublication: null,
+      serverReadingHistory: [],
       progress: { "quiet-signal": 42 },
       bookmarks: {},
       readerTheme: "dark",
@@ -158,6 +175,35 @@ export const useLibbyStore = create<LibbyState>()(
         }),
       })),
       startReading: (id) => set({ currentPublicationId: id }),
+      setCurrentPublication: (publication) => set({
+        currentPublicationId: publication.id,
+        currentPublication: publication,
+      }),
+      setServerReadingHistory: (items) => {
+        const progress = Object.fromEntries(
+          items.map((item) => [item.slug, Math.round(item.percentComplete)]),
+        );
+        const current = items.find((item) => item.percentComplete < 100);
+        set({
+          serverReadingHistory: items,
+          progress,
+          currentPublicationId: current?.slug ?? null,
+          currentPublication: null,
+        });
+      },
+      updateServerReadingProgress: (item) => set((state) => ({
+        serverReadingHistory: [
+          item,
+          ...state.serverReadingHistory.filter(
+            (existing) => existing.publicationId !== item.publicationId,
+          ),
+        ].sort((left, right) => right.lastReadAt.localeCompare(left.lastReadAt)),
+        progress: {
+          ...state.progress,
+          [item.slug]: Math.round(item.percentComplete),
+        },
+        currentPublicationId: item.slug,
+      })),
       setProgress: (id, value) => set((state) => ({
         progress: { ...state.progress, [id]: Math.max(0, Math.min(100, value)) },
         currentPublicationId: id,

@@ -8,6 +8,7 @@ import { PaginationDto, paginated, pagination } from '../common/pagination.dto';
 import { PlaylistVisibility } from '../common/enums';
 import { PrismaService } from '../database/prisma.service';
 import { CreatePlaylistDto } from './dto/create-playlist.dto';
+import { UpdatePlaylistDto } from './dto/update-playlist.dto';
 
 @Injectable()
 export class PlaylistsService {
@@ -115,5 +116,66 @@ export class PlaylistsService {
       .where({ playlistId, publicationId })
       .deleteAll();
     return { success: true };
+  }
+
+  async update(ownerId: string, playlistId: string, input: UpdatePlaylistDto) {
+    const playlist = await this.prisma.readingPlaylist.findUnique({
+      where: { id: playlistId },
+      select: { ownerId: true },
+    });
+    if (!playlist) throw new NotFoundException('Playlist not found');
+    if (playlist.ownerId !== ownerId) {
+      throw new ForbiddenException('Only the playlist owner can update it');
+    }
+    return this.prisma.readingPlaylist.update({
+      where: { id: playlistId },
+      data: input,
+    });
+  }
+
+  async remove(ownerId: string, playlistId: string): Promise<{ success: true }> {
+    const playlist = await this.prisma.readingPlaylist.findUnique({
+      where: { id: playlistId },
+      select: { ownerId: true },
+    });
+    if (!playlist) throw new NotFoundException('Playlist not found');
+    if (playlist.ownerId !== ownerId) {
+      throw new ForbiddenException('Only the playlist owner can delete it');
+    }
+    await this.prisma.readingPlaylist.delete({ where: { id: playlistId } });
+    return { success: true };
+  }
+
+  async reorder(ownerId: string, playlistId: string, publicationIds: string[]) {
+    const playlist = await this.prisma.readingPlaylist.findUnique({
+      where: { id: playlistId },
+      select: { ownerId: true },
+    });
+    if (!playlist) throw new NotFoundException('Playlist not found');
+    if (playlist.ownerId !== ownerId) {
+      throw new ForbiddenException('Only the playlist owner can reorder it');
+    }
+    const existing = await this.prisma.playlistItem.findMany({
+      where: { playlistId },
+      select: { publicationId: true },
+    });
+    const existingIds = new Set(existing.map((item) => item.publicationId));
+    if (
+      publicationIds.length !== existingIds.size ||
+      publicationIds.some((id) => !existingIds.has(id))
+    ) {
+      throw new NotFoundException('Reorder list must contain every playlist publication');
+    }
+    await this.prisma.$transaction(
+      publicationIds.map((publicationId, position) =>
+        this.prisma.playlistItem.update({
+          where: {
+            playlistId_publicationId: { playlistId, publicationId },
+          },
+          data: { position },
+        }),
+      ),
+    );
+    return this.findVisible(playlistId, ownerId);
   }
 }

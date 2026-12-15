@@ -5,6 +5,16 @@ import type { Publication, ReadingPlaylist } from "./types";
 
 export type ReaderTheme = "dark" | "light" | "sepia";
 
+export interface ServerReadingHistoryItem {
+  publicationId: string;
+  slug: string;
+  title: string;
+  currentChapterId: string | null;
+  currentChapterTitle: string | null;
+  percentComplete: number;
+  lastReadAt: string;
+}
+
 interface LibbyState {
   savedIds: string[];
   followedAuthorIds: string[];
@@ -12,6 +22,7 @@ interface LibbyState {
   playlists: ReadingPlaylist[];
   currentPublicationId: string | null;
   currentPublication: Publication | null;
+  serverReadingHistory: ServerReadingHistoryItem[];
   progress: Record<string, number>;
   readerTheme: ReaderTheme;
   fontSize: number;
@@ -23,6 +34,8 @@ interface LibbyState {
   addToPlaylist: (playlistId: string, publicationId: string) => void;
   setProgress: (id: string, value: number) => void;
   setCurrentPublication: (publication: Publication) => void;
+  setServerReadingHistory: (items: ServerReadingHistoryItem[]) => void;
+  updateServerReadingProgress: (item: ServerReadingHistoryItem) => void;
   setFontSize: (value: number) => void;
 }
 
@@ -35,6 +48,7 @@ export const useLibbyStore = create<LibbyState>()(
       playlists: [],
       currentPublicationId: "quiet-signal",
       currentPublication: null,
+      serverReadingHistory: [],
       progress: { "quiet-signal": 42 },
       readerTheme: "dark",
       fontSize: 18,
@@ -100,6 +114,32 @@ export const useLibbyStore = create<LibbyState>()(
           currentPublicationId: publication.id,
           currentPublication: publication,
         }),
+      setServerReadingHistory: (items) => {
+        const progress = Object.fromEntries(
+          items.map((item) => [item.slug, Math.round(item.percentComplete)]),
+        );
+        const current = items.find((item) => item.percentComplete < 100);
+        set({
+          serverReadingHistory: items,
+          progress,
+          currentPublicationId: current?.slug ?? null,
+          currentPublication: null,
+        });
+      },
+      updateServerReadingProgress: (item) =>
+        set((state) => ({
+          serverReadingHistory: [
+            item,
+            ...state.serverReadingHistory.filter(
+              (existing) => existing.publicationId !== item.publicationId,
+            ),
+          ].sort((left, right) => right.lastReadAt.localeCompare(left.lastReadAt)),
+          progress: {
+            ...state.progress,
+            [item.slug]: Math.round(item.percentComplete),
+          },
+          currentPublicationId: item.slug,
+        })),
       setFontSize: (value) => set({ fontSize: Math.max(16, Math.min(26, value)) }),
     }),
     {
@@ -113,6 +153,7 @@ export const useLibbyStore = create<LibbyState>()(
         playlists: state.playlists,
         currentPublicationId: state.currentPublicationId,
         currentPublication: state.currentPublication,
+        serverReadingHistory: state.serverReadingHistory,
         progress: state.progress,
         readerTheme: state.readerTheme,
         fontSize: state.fontSize,

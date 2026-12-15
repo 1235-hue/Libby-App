@@ -1,0 +1,1 @@
+ALTER TYPE "PublicationStatus" ADD VALUE 'HIDDEN' BEFORE 'ARCHIVED';

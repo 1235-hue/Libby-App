@@ -52,4 +52,10 @@ export class UsersController {
   ) {
     return this.users.unfollow(user.sub, userId);
   }
+
+  @Delete('me')
+  @ApiOperation({ summary: 'Delete or deactivate the authenticated account' })
+  deleteMe(@CurrentUser() user: AuthenticatedUser) {
+    return this.users.deleteMe(user.sub);
+  }
 }

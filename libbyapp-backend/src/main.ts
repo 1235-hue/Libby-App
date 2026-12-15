@@ -1,17 +1,25 @@
 import 'reflect-metadata';
+import { ConfigService } from '@nestjs/config';
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import type { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module';
 import { HttpExceptionFilter } from './common/http-exception.filter';
 import service from '../service.mjs';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
+  app.use(cookieParser());
+  const config = app.get(ConfigService);
   const input = service.input();
-  const origins = input.frontendOrigin
+  const origins = [
+    input.frontendOrigin,
+    config.getOrThrow<string>('FRONTEND_ORIGIN'),
+  ]
+    .join(',')
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean);

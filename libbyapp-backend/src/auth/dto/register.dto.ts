@@ -27,6 +27,11 @@ export class RegisterDto {
   @MaxLength(128)
   password!: string;
 
+  @IsString()
+  @MinLength(12)
+  @MaxLength(128)
+  confirmPassword!: string;
+
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )

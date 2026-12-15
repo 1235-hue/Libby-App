@@ -1,15 +1,21 @@
 import {
+  BadRequestException,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { PublicationAccess, PublicationStatus, Prisma } from '@prisma/client';
 import { PaginationDto, paginated, pagination } from '../common/pagination.dto';
 import { PrismaService } from '../database/prisma.service';
+import { PublicationsService } from '../publications/publications.service';
 import { UpdateReadingProgressDto } from './dto/update-reading-progress.dto';
 
 @Injectable()
 export class ReadingProgressService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly publications: PublicationsService,
+  ) {}
 
   async list(userId: string, query: PaginationDto) {
     const filtered = query.search
@@ -49,7 +55,7 @@ export class ReadingProgressService {
   ) {
     const publication = await this.prisma.publication
       .where({ id: publicationId, status: 'PUBLISHED' })
-      .select('id', 'pageCount')
+      .select('id', 'pageCount', 'access')
       .first();
     if (!publication) throw new NotFoundException('Published work not found');
     if (
@@ -62,13 +68,15 @@ export class ReadingProgressService {
       );
     }
     if (input.currentChapterId) {
-      const chapter = await this.prisma.publicationChapter
-        .where({ id: input.currentChapterId, publicationId })
-        .select('id')
-        .first();
-      if (!chapter) {
-        throw new NotFoundException('Chapter does not belong to this publication');
-      }
+      await this.publications.findChapter(
+        publicationId,
+        input.currentChapterId,
+        userId,
+      );
+    } else if (publication.access !== PublicationAccess.FREE) {
+      throw new BadRequestException(
+        'A chapter is required to verify access for this publication',
+      );
     }
     const now = new Date();
     const percentComplete = String(input.percentComplete);

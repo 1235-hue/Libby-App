@@ -1,5 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
+import { useEffect, useState } from "react";
+import { getStoredUser, logout, type MobileAuthUser } from "../services/auth";
 import { Image, Pressable, ScrollView, Text, View } from "react-native";
 import { Page, PublicationRow, SectionTitle } from "../components/UI";
 import { authors, publications } from "../data";
@@ -7,6 +9,10 @@ import { useLibbyStore } from "../store";
 import { colors, serifFont } from "../theme";
 
 export default function ProfileScreen() {
+  const [authUser, setAuthUser] = useState<MobileAuthUser | null>(null);
+  useEffect(() => {
+    void getStoredUser().then(setAuthUser);
+  }, []);
   const savedIds = useLibbyStore((state) => state.savedIds);
   const followedIds = useLibbyStore((state) => state.followedAuthorIds);
   const progress = useLibbyStore((state) => state.progress);
@@ -23,10 +29,10 @@ export default function ProfileScreen() {
         </View>
         <View style={{ alignItems: "center", paddingVertical: 23 }}>
           <View style={{ width: 76, height: 76, alignItems: "center", justifyContent: "center", borderRadius: 38, backgroundColor: "#c0dc9b" }}>
-            <Text style={{ color: "#223018", fontSize: 25, fontWeight: "800" }}>A</Text>
+            <Text style={{ color: "#223018", fontSize: 25, fontWeight: "800" }}>{authUser?.profile?.displayName?.[0]?.toUpperCase() ?? authUser?.username?.[0]?.toUpperCase() ?? "G"}</Text>
           </View>
-          <Text style={{ color: colors.text, fontFamily: serifFont, fontSize: 28, marginTop: 11 }}>Alex Morgan</Text>
-          <Text style={{ color: colors.muted, fontSize: 12, marginTop: 4 }}>Reader account · @alexmorgan</Text>
+          <Text style={{ color: colors.text, fontFamily: serifFont, fontSize: 28, marginTop: 11 }}>{authUser?.profile?.displayName ?? "Guest reader"}</Text>
+          <Text style={{ color: colors.muted, fontSize: 12, marginTop: 4 }}>{authUser ? `${authUser.role.charAt(0) + authUser.role.slice(1).toLowerCase()} account · @${authUser.username}` : "Free browsing · no account required"}</Text>
           <Text style={{ color: colors.muted, fontSize: 12, textAlign: "center", lineHeight: 18, marginTop: 13, maxWidth: 300 }}>
             Curious about technology, climate, and the small things that make a life.
           </Text>
@@ -64,6 +70,29 @@ export default function ProfileScreen() {
           <Text style={{ flex: 1, color: colors.text, fontSize: 13 }}>Settings and reading preferences</Text>
           <Ionicons name="chevron-forward" size={16} color={colors.subtle} />
         </Pressable>
+        {authUser?.role === "ADMIN" ? (
+          <Pressable onPress={() => router.push("./admin")} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 51 }}>
+            <Ionicons name="people-outline" size={19} color={colors.muted} />
+            <Text style={{ flex: 1, color: colors.text, fontSize: 13 }}>Manage users</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.subtle} />
+          </Pressable>
+        ) : null}
+        {authUser && ["AUTHOR", "ORGANIZATION", "ADMIN"].includes(authUser.role) ? (
+          <Pressable onPress={() => router.push("./creator")} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 51 }}>
+            <Ionicons name="create-outline" size={19} color={colors.muted} />
+            <Text style={{ flex: 1, color: colors.text, fontSize: 13 }}>Creator Studio</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.subtle} />
+          </Pressable>
+        ) : null}
+        {authUser ? (
+          <Pressable onPress={() => { void logout().then(() => { setAuthUser(null); router.replace("/(tabs)"); }); }} style={{ minHeight: 51, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.line, borderRadius: 8, marginTop: 8 }}>
+            <Text style={{ color: colors.muted, fontSize: 13 }}>Log out</Text>
+          </Pressable>
+        ) : (
+          <Pressable onPress={() => router.push("/auth")} style={{ minHeight: 51, alignItems: "center", justifyContent: "center", backgroundColor: colors.accent, borderRadius: 8, marginTop: 8 }}>
+            <Text style={{ color: colors.background, fontSize: 13, fontWeight: "700" }}>Log in or create account</Text>
+          </Pressable>
+        )}
       </ScrollView>
     </Page>
   );

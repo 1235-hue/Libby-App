@@ -1,5 +1,5 @@
 import { Link, router } from "expo-router";
-import { ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import {
   AuthorCard,
   ErrorNotice,
@@ -13,13 +13,15 @@ import { authors, publications, readingPlaylists } from "../../data";
 import { useLibbyStore } from "../../store";
 import { colors } from "../../theme";
 import { usePublications } from "../../services/queries";
+import { isApiConfigured } from "../../services/api";
 
 export default function HomeScreen() {
   const { data: books, error } = usePublications();
   const savedIds = useLibbyStore((state) => state.savedIds);
   const followedAuthorIds = useLibbyStore((state) => state.followedAuthorIds);
   const progress = useLibbyStore((state) => state.progress);
-  const continueReading = publications.filter((book) => {
+  const serverHistory = useLibbyStore((state) => state.serverReadingHistory);
+  const continueReading = isApiConfigured ? [] : publications.filter((book) => {
     const percent = progress[book.id] ?? book.progress ?? 0;
     return percent > 0 && percent < 100;
   });
@@ -48,7 +50,20 @@ export default function HomeScreen() {
           subtitle="A little inspiration, chosen for your curious mind."
         />
         {error ? <ErrorNotice message={`Couldn't refresh publications: ${error.message}`} /> : null}
-        {continueReading.length > 0 ? (
+        {isApiConfigured && serverHistory.some((item) => item.percentComplete < 100) ? (
+          <View style={{ marginTop: 28 }}>
+            <SectionTitle title="Pick up where you left off" action="Your reading" onPress={() => router.push("/(tabs)/library")} />
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+              {serverHistory.filter((item) => item.percentComplete < 100).slice(0, 4).map((item) => (
+                <Pressable key={item.publicationId} onPress={() => router.push({ pathname: "/reader/[id]", params: { id: item.slug } })} style={{ width: 190, minHeight: 112, padding: 13, justifyContent: "space-between", backgroundColor: colors.panel, borderRadius: 10, borderWidth: 1, borderColor: colors.line }}>
+                  <View><Text numberOfLines={1} style={{ color: colors.subtle, fontSize: 9, fontWeight: "700" }}>{item.currentChapterTitle ?? "CONTINUE READING"}</Text><Text numberOfLines={2} style={{ color: colors.text, fontSize: 15, fontWeight: "700", marginTop: 7 }}>{item.title}</Text></View>
+                  <View><View style={{ height: 3, backgroundColor: colors.line, borderRadius: 2 }}><View style={{ width: `${item.percentComplete}%`, height: 3, backgroundColor: colors.accent, borderRadius: 2 }} /></View><Text style={{ color: colors.muted, fontSize: 10, marginTop: 5 }}>{item.percentComplete}% complete</Text></View>
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        ) : null}
+        {!isApiConfigured && continueReading.length > 0 ? (
           <View style={{ marginTop: 28 }}>
             <SectionTitle title="Pick up where you left off" action="Your reading" onPress={() => router.push("/(tabs)/library")} />
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 13 }}>

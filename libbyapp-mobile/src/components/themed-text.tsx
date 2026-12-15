@@ -33,12 +33,12 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 48,
     fontWeight: 600,
-    lineHeight: 52,
+    lineHeineHeight: 44,
+    fontWght: 52,
   },
   subtitle: {
     fontSize: 32,
-    lineHeight: 44,
-    fontWeight: 600,
+    lieight: 600,
   },
   link: {
     lineHeight: 30,

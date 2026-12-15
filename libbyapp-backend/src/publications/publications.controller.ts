@@ -1,9 +1,12 @@
-import { Controller, Get, Param, Query, Res } from '@nestjs/common';
+import { Controller, Get, Param, Query, Res, UseGuards } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { PublicationListItemDto } from './dto/publication-list-item.dto';
 import { PublicationQueryDto } from './dto/publication-query.dto';
 import { PublicationsService } from './publications.service';
+import { OptionalAuthGuard } from '../common/optional-auth.guard';
+import { CurrentUser } from '../common/current-user.decorator';
+import type { AuthenticatedUser } from '../common/auth.guard';
 
 @ApiTags('publications')
 @Controller('publications')
@@ -28,5 +31,24 @@ export class PublicationsController {
   @Get(':identifier')
   find(@Param('identifier') identifier: string) {
     return this.publications.findBySlugOrId(identifier);
+  }
+
+  @Get(':identifier/chapters')
+  @UseGuards(OptionalAuthGuard)
+  chapters(
+    @Param('identifier') identifier: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.publications.listChapters(identifier, user?.sub);
+  }
+
+  @Get(':identifier/chapters/:chapterId')
+  @UseGuards(OptionalAuthGuard)
+  chapter(
+    @Param('identifier') identifier: string,
+    @Param('chapterId') chapterId: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.publications.findChapter(identifier, chapterId, user?.sub);
   }
 }

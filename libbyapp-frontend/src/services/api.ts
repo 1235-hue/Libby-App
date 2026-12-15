@@ -3,7 +3,7 @@ import { publications } from "../data";
 import type { Publication } from "../types";
 
 const client = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3000/api/v1",
+  baseURL: import.meta.env.VITE_API_URL ?? import.meta.env.VITE_API_BASE_URL ?? "/api/v1",
   timeout: 10_000,
 });
 
@@ -45,4 +45,6 @@ const httpProvider: PublicationProvider = {
 };
 
 export const publicationProvider: PublicationProvider =
-  import.meta.env.VITE_DATA_PROVIDER === "http" ? httpProvider : mockProvider;
+  import.meta.env.PROD || import.meta.env.VITE_DATA_PROVIDER === "http"
+    ? httpProvider
+    : mockProvider;

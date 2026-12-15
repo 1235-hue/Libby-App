@@ -1,25 +1,89 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import {
   ArrowDownWideNarrow, ArrowLeft, ArrowRight, Bookmark, BookOpen, Check, ChevronDown, ChevronUp,
-  CircleHelp, Compass, Feather, FileText, Globe2, Grid2X2, Heart, Home, Library, List,
-  ListMusic, LockKeyhole, Menu, MoreHorizontal, Plus, Search, Settings, Share2,
+  CircleHelp, Compass, Feather, Globe2, Grid2X2, Heart, Home, Library, List, LockKeyhole,
+  ListMusic, Menu, MoreHorizontal, Plus, Search, Settings, Share2,
   Sparkles, Sun, Users, X,
 } from "lucide-react";
 import { Link, NavLink, Outlet, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { authors, publications, readingPlaylists } from "./data";
-import { createLocalMediaPreview, validateMediaFile } from "./services/media";
+import { publicationProvider } from "./services/api";
 import { recommendPublications } from "./services/recommendations";
-import { useLibbyStore } from "./store";
+import { useLibbyStore, type ServerReadingHistoryItem } from "./store";
+import { useAuthStore } from "./auth-store";
+import {
+  createChapterBookmark,
+  getBookmarks,
+  getReaderChapter,
+  getReaderPublication,
+  getReadingHistory,
+  listReaderChapters,
+  removeBookmark,
+  saveReadingProgress,
+  toReaderPublication,
+  type BookmarkRecord,
+  type ReaderChapterContent,
+  type ReaderChapterSummary,
+  type ReaderPublicationRecord,
+} from "./services/reader";
+import {
+  createCreatorBook,
+  createCreatorChapter,
+  deleteCreatorBook,
+  deleteCreatorChapter,
+  getCreatorBook,
+  listCreatorBooks,
+  reorderCreatorChapters,
+  setBookStatus,
+  setChapterStatus,
+  updateCreatorBook,
+  updateCreatorChapter,
+  uploadBookCover,
+  type BookInput,
+  type CreatorBook,
+  type CreatorChapter,
+} from "./services/creator";
+import { AdminUsersPage } from "./components/AdminUsersPage";
+import {
+  forgotPassword,
+  getAuthErrorMessage,
+  login,
+  logout,
+  me,
+  register,
+  resendVerification,
+  resetPassword,
+  verifyEmail,
+} from "./services/auth";
 import type { Author, Publication, ReadingComment } from "./types";
 
 const interests = ["Technology", "Climate", "Culture", "Science", "Education", "Health", "Fiction", "Design"];
-const EMPTY_BOOKMARKS: number[] = [];
 const EMPTY_COMMENTS: ReadingComment[] = [];
+const useLiveCatalogue = import.meta.env.PROD || import.meta.env.VITE_DATA_PROVIDER === "http";
 
 function getPublication(id?: string) {
   return publications.find((publication) => publication.id === id);
+}
+
+function useCataloguePublications() {
+  const [items, setItems] = useState(publications);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void publicationProvider.list(controller.signal)
+      .then(setItems)
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) return;
+        const message = typeof cause === "object" && cause !== null && "message" in cause
+          ? String(cause.message)
+          : "Unable to load publications.";
+        setError(message);
+      });
+    return () => controller.abort();
+  }, []);
+  return { items, error };
 }
 
 function App() {
@@ -43,16 +107,19 @@ function App() {
         <Route path="activity" element={<ActivityPage />} />
         <Route path="clubs" element={<ClubsPage />} />
         <Route path="organizations" element={<OrganizationsPage />} />
-        <Route path="studio" element={<StudioPage />} />
-        <Route path="studio/publications/new" element={<EditorPage />} />
-        <Route path="studio/publications/:id/edit" element={<EditorPage />} />
-        <Route path="studio/publications" element={<StudioPage />} />
-        <Route path="studio/analytics" element={<StudioPage />} />
-        <Route path="studio/earnings" element={<StudioPage />} />
+        <Route path="studio" element={<CreatorAccess><StudioPage /></CreatorAccess>} />
+        <Route path="studio/publications/new" element={<CreatorAccess><EditorPage /></CreatorAccess>} />
+        <Route path="studio/publications/:id/edit" element={<CreatorAccess><EditorPage /></CreatorAccess>} />
+        <Route path="studio/publications" element={<CreatorAccess><StudioPage /></CreatorAccess>} />
+        <Route path="studio/analytics" element={<CreatorAccess><StudioPage /></CreatorAccess>} />
+        <Route path="studio/earnings" element={<CreatorAccess><StudioPage /></CreatorAccess>} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="settings" element={<ProfilePage editing />} />
         <Route path="login" element={<AuthPage />} />
         <Route path="register" element={<AuthPage register />} />
+        <Route path="forgot-password" element={<AuthPage forgot />} />
+        <Route path="reset-password" element={<AuthPage reset />} />
+        <Route path="verify-email" element={<AuthPage verify />} />
         <Route path="onboarding" element={<ProfilePage editing />} />
         <Route path="checkout/:id" element={<CheckoutPage />} />
         <Route path="purchases" element={<LibraryPage />} />
@@ -71,7 +138,62 @@ function AppShell() {
   const navigate = useNavigate();
   const playlists = useLibbyStore((state) => state.playlists);
   const currentId = useLibbyStore((state) => state.currentPublicationId);
-  const current = getPublication(currentId ?? undefined);
+  const savedCurrent = useLibbyStore((state) => state.currentPublication);
+  const serverReadingHistory = useLibbyStore((state) => state.serverReadingHistory);
+  const authUser = useAuthStore((state) => state.user);
+  const hasServerCurrent = authUser && serverReadingHistory.some(
+    (item) => item.slug === currentId && item.percentComplete < 100,
+  );
+  const current = useLiveCatalogue
+    ? hasServerCurrent && savedCurrent?.id === currentId ? savedCurrent : null
+    : savedCurrent?.id === currentId
+      ? savedCurrent
+      : getPublication(currentId ?? undefined);
+  const setCurrentPublication = useLibbyStore((state) => state.setCurrentPublication);
+  const setServerReadingHistory = useLibbyStore((state) => state.setServerReadingHistory);
+  const setAuthUser = useAuthStore((state) => state.setUser);
+  const setAuthInitialized = useAuthStore((state) => state.setInitialized);
+
+  useEffect(() => {
+    void me().then((user) => {
+      setAuthUser(user);
+      setAuthInitialized(true);
+    });
+  }, [setAuthInitialized, setAuthUser]);
+
+  useEffect(() => {
+    if (!authUser) return;
+    let active = true;
+    void getReadingHistory()
+      .then(({ data }) => {
+        if (!active) return;
+        const history = data.map((item) => ({
+          publicationId: item.publicationId,
+          slug: item.publication.slug,
+          title: item.publication.title,
+          currentChapterId: item.currentChapterId,
+          currentChapterTitle: item.currentChapter?.title ?? null,
+          percentComplete: Number(item.percentComplete),
+          lastReadAt: item.lastReadAt,
+        }));
+        setServerReadingHistory(history);
+        const currentItem = history.find((item) => item.percentComplete < 100);
+        if (!currentItem) return;
+        void getReaderPublication(currentItem.slug)
+          .then((record) => {
+            if (active) setCurrentPublication(toReaderPublication(record));
+          })
+          .catch(() => {
+            if (active) toast.error("Couldn't load your current read.");
+          });
+      })
+      .catch(() => {
+        if (active) toast.error("Couldn't sync your reading history.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [authUser, setCurrentPublication, setServerReadingHistory]);
 
   useEffect(() => {
     function focusSearch(event: KeyboardEvent) {
@@ -111,7 +233,7 @@ function AppShell() {
           <SideLink to="/clubs" icon={<Users />} label="Book clubs" onClick={() => setSidebarOpen(false)} />
           <SideLink to="/organizations" icon={<Globe2 />} label="Organizations" onClick={() => setSidebarOpen(false)} />
         </div>
-        <div className="sidebar-playlists">
+        {!useLiveCatalogue && <div className="sidebar-playlists">
           <p className="eyebrow">YOUR PLAYLISTS</p>
           {playlists.map((playlist) => (
             <Link key={playlist.id} to={`/playlists/${playlist.id}`} className="sidebar-playlist" onClick={() => setSidebarOpen(false)}>
@@ -120,15 +242,24 @@ function AppShell() {
           ))}
           <Link className="sidebar-playlist" to="/playlists/slow-sunday">A Slow Sunday</Link>
           <Link className="sidebar-playlist" to="/playlists/climate-hope">Climate, With Hope</Link>
-        </div>
+        </div>}
         <div className="sidebar-bottom">
           <SideLink to="/studio" icon={<Feather />} label="Creator Studio" onClick={() => setSidebarOpen(false)} />
+          {authUser?.role === "ADMIN" && <SideLink to="/admin" icon={<Users />} label="Manage users" onClick={() => setSidebarOpen(false)} />}
           <SideLink to="/settings" icon={<Settings />} label="Settings" onClick={() => setSidebarOpen(false)} />
-          <div className="account-chip">
-            <span className="user-avatar">A</span>
-            <span><strong>Alex Morgan</strong><small>Reader account</small></span>
-            <Link to="/profile/me" aria-label="View profile"><ChevronDown size={16} /></Link>
-          </div>
+          {authUser ? (
+            <div className="account-chip">
+              <span className="user-avatar">{authUser.profile?.displayName?.[0]?.toUpperCase() ?? authUser.username[0]?.toUpperCase()}</span>
+              <span><strong>{authUser.profile?.displayName ?? authUser.username}</strong><small>{authUser.role.charAt(0) + authUser.role.slice(1).toLowerCase()} account</small></span>
+              <button aria-label="Log out" onClick={() => { void logout().then(() => { setAuthUser(null); setServerReadingHistory([]); navigate("/"); }); }}><X size={16} /></button>
+            </div>
+          ) : (
+            <div className="account-chip">
+              <span className="user-avatar">G</span>
+              <span><strong>Guest reader</strong><small>Free browsing</small></span>
+              <Link to="/login" aria-label="Log in"><ChevronDown size={16} /></Link>
+            </div>
+          )}
         </div>
       </aside>
       {sidebarOpen && <button className="sidebar-scrim" onClick={() => setSidebarOpen(false)} aria-label="Close navigation" />}
@@ -150,7 +281,14 @@ function AppShell() {
           <div className="topbar-actions">
             <Link className="quiet-link create-link" to="/studio/publications/new"><Plus size={17} /> Create</Link>
             <Link className="circle-button notification-button" to="/notifications" aria-label="Notifications"><span className="notification-dot" /><Sun size={17} /></Link>
-            <Link to="/profile/me" className="top-profile"><span className="user-avatar">A</span><span>Alex</span></Link>
+            {authUser ? (
+              <Link to="/profile/me" className="top-profile">
+                <span className="user-avatar">{authUser.profile?.displayName?.[0]?.toUpperCase() ?? authUser.username[0]?.toUpperCase()}</span>
+                <span>{authUser.profile?.displayName?.split(" ")[0] ?? authUser.username}</span>
+              </Link>
+            ) : (
+              <Link to="/login" className="top-profile"><span className="user-avatar">G</span><span>Log in</span></Link>
+            )}
           </div>
         </header>
         <div className="page-scroll"><Outlet /></div>
@@ -159,10 +297,12 @@ function AppShell() {
       <aside className="right-rail">
         <div className="rail-header"><span className="eyebrow">YOUR READING</span></div>
         {current ? <RightNow publication={current} /> : <div className="rail-empty"><BookOpen size={23} /><p>Your reading corner</p><span>Start something good and your progress will live here.</span></div>}
-        <div className="rail-divider" />
-        <p className="eyebrow">A GOOD NEXT READ</p>
-        <MiniRecommendation publication={publications[4]} />
-        <div className="rail-note"><Sparkles size={16} /><span>Picked for your interest in <b>ideas that make a difference</b>.</span></div>
+        {!useLiveCatalogue && <>
+          <div className="rail-divider" />
+          <p className="eyebrow">A GOOD NEXT READ</p>
+          <MiniRecommendation publication={publications[4]} />
+          <div className="rail-note"><Sparkles size={16} /><span>Picked for your interest in <b>ideas that make a difference</b>.</span></div>
+        </>}
       </aside>
       <nav className="mobile-nav">
         <MobileNav to="/" icon={<Home />} label="Home" />
@@ -183,53 +323,86 @@ function MobileNav({ to, icon, label }: { to: string; icon: ReactNode; label: st
   return <NavLink to={to} end={to === "/"} className={({ isActive }) => `mobile-nav-link ${isActive ? "active" : ""}`}>{icon}<span>{label}</span></NavLink>;
 }
 
+function CreatorAccess({ children }: { children: ReactNode }) {
+  const user = useAuthStore((state) => state.user);
+  const initialized = useAuthStore((state) => state.initialized);
+  if (!initialized) return <div className="content-page"><p>Checking creator access…</p></div>;
+  if (!user) {
+    return <div className="content-page"><EmptyState title="Sign in to continue" detail="Sign in to access Creator Studio." icon={<LockKeyhole />} action={<Link className="primary-button" to="/login">Log in</Link>} /></div>;
+  }
+  if (!["AUTHOR", "ORGANIZATION", "ADMIN"].includes(user.role)) {
+    return <div className="content-page"><EmptyState title="Creator access required" detail="An administrator must grant your account the Author role before you can open Creator Studio." icon={<Feather />} /></div>;
+  }
+  return children;
+}
+
 function HomePage() {
+  const { items: catalogue, error: catalogueError } = useCataloguePublications();
   const savedIds = useLibbyStore((state) => state.savedIds);
   const progress = useLibbyStore((state) => state.progress);
+  const serverHistory = useLibbyStore((state) => state.serverReadingHistory);
+  const authUser = useAuthStore((state) => state.user);
   const interests = useLibbyStore((state) => state.interests);
   const followed = useLibbyStore((state) => state.followedAuthorIds);
   const bookmarks = useLibbyStore((state) => state.savedIds);
-  const continueReading = publications.filter((item) => {
+  const savedPublications = useLiveCatalogue
+    ? catalogue.filter((book) => savedIds.includes(book.id))
+    : savedIds.map(getPublication).filter((book): book is Publication => Boolean(book));
+  const continueReading = useLiveCatalogue ? [] : publications.filter((item) => {
     const value = progress[item.id] ?? item.progress ?? 0;
     return value > 0 && value < 100;
   });
   const today = new Intl.DateTimeFormat("en", { weekday: "long", month: "long", day: "numeric" }).format(new Date());
   const tailored = useMemo(() => {
-    return recommendPublications(publications, {
+    return recommendPublications(catalogue, {
       interests,
       savedIds: bookmarks,
       followedAuthorIds: followed,
       readingIds: Object.keys(progress),
       limit: 6,
     });
-  }, [interests, bookmarks, followed, progress]);
-  const followedItems = publications.filter((publication) => followed.includes(publication.authorId));
+  }, [catalogue, interests, bookmarks, followed, progress]);
+  const followedItems = catalogue.filter((publication) => followed.includes(publication.authorId));
 
   return <div className="content-page home-page">
     <section className="welcome-row">
       <div><p className="eyebrow">{today.toUpperCase()}</p><h1>Your next <em>great read</em> is here.</h1><p className="subheading">A little inspiration, chosen for your curious mind.</p></div>
       <Link to="/discover" className="text-button">Explore the world <ArrowRight size={16} /></Link>
     </section>
-    {continueReading.length > 0 && <Shelf title="Pick up where you left off" action="Your reading" actionTo="/library">
+    {catalogueError && <p className="reader-access-note" role="alert">Couldn't load the catalogue: {catalogueError}</p>}
+    {authUser ? (
+      serverHistory.some((item) => item.percentComplete < 100) && <Shelf title="Pick up where you left off" action="Your reading" actionTo="/library">
+        {serverHistory.filter((item) => item.percentComplete < 100).slice(0, 4).map((item) => <ServerHistoryCard key={item.publicationId} item={item} />)}
+      </Shelf>
+    ) : continueReading.length > 0 && <Shelf title="Pick up where you left off" action="Your reading" actionTo="/library">
       {continueReading.slice(0, 4).map((book) => <PublicationCard key={book.id} publication={book} progress={progress[book.id] ?? book.progress} />)}
     </Shelf>}
     <Shelf title="Made for you" subtitle="A thoughtful mix based on what you love" action="Tune your taste" actionTo="/profile/edit">
       {tailored.map((book) => <PublicationCard key={book.id} publication={book} />)}
     </Shelf>
-    <Shelf title="Fresh perspectives" subtitle="Voices worth making room for" action="Meet the authors" actionTo="/authors">
+    {!useLiveCatalogue && <Shelf title="Fresh perspectives" subtitle="Voices worth making room for" action="Meet the authors" actionTo="/authors">
       {authors.slice(0, 4).map((author) => <AuthorCard key={author.id} author={author} />)}
-    </Shelf>
-    <Shelf title="Reading, in good company" subtitle="Curated paths through big ideas" action="All playlists" actionTo="/playlists">
+    </Shelf>}
+    {!useLiveCatalogue && <Shelf title="Reading, in good company" subtitle="Curated paths through big ideas" action="All playlists" actionTo="/playlists">
       {readingPlaylists.map((playlist) => <PlaylistCard key={playlist.id} playlist={playlist} />)}
-    </Shelf>
+    </Shelf>}
     {followedItems.length > 0 && <Shelf title="New from your people" subtitle="Latest from the authors you follow" action="Following" actionTo="/following">
       {followedItems.map((book) => <PublicationCard key={book.id} publication={book} />)}
     </Shelf>}
-    <Shelf title="Saved for a quieter moment" action="Open your library" actionTo="/library">
-      {(savedIds.map(getPublication).filter((book): book is Publication => Boolean(book))).map((book) => <PublicationCard key={book.id} publication={book} />)}
-    </Shelf>
+    {savedPublications.length > 0 && <Shelf title="Saved for a quieter moment" action="Open your library" actionTo="/library">
+      {savedPublications.map((book) => <PublicationCard key={book.id} publication={book} />)}
+    </Shelf>}
     <div className="region-note"><Globe2 size={17} /><span>Reading travels well. Discover ideas from around the world, in your language.</span><Link to="/discover">Find your next perspective <ArrowRight size={14} /></Link></div>
   </div>;
+}
+
+function ServerHistoryCard({ item }: { item: ServerReadingHistoryItem }) {
+  return <Link to={`/read/${item.slug}`} className="server-history-card">
+    <span className="eyebrow">{item.currentChapterTitle ?? "Continue reading"}</span>
+    <strong>{item.title}</strong>
+    <span className="history-card-progress"><i style={{ width: `${item.percentComplete}%` }} /></span>
+    <small>{item.percentComplete}% complete</small>
+  </Link>;
 }
 
 function Shelf({ title, subtitle, action, actionTo = "/discover", children }: { title: string; subtitle?: string; action?: string; actionTo?: string; children: ReactNode }) {
@@ -242,6 +415,8 @@ function Shelf({ title, subtitle, action, actionTo = "/discover", children }: { 
 function PublicationCard({ publication, progress }: { publication: Publication; progress?: number }) {
   const saved = useLibbyStore((state) => state.savedIds.includes(publication.id));
   const toggleSaved = useLibbyStore((state) => state.toggleSaved);
+  const authUser = useAuthStore((state) => state.user);
+  const [authDialogOpen, setAuthDialogOpen] = useState(false);
   const playlists = useLibbyStore((state) => state.playlists);
   const addToPlaylist = useLibbyStore((state) => state.addToPlaylist);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -274,7 +449,7 @@ function PublicationCard({ publication, progress }: { publication: Publication; 
       {progress !== undefined && <span className="cover-progress"><i style={{ width: `${progress}%` }} /></span>}
       <span className="cover-play"><BookOpen size={19} /></span>
     </button>
-    <div className="card-title-row"><Link to={`/documents/${publication.id}`} className="card-title">{publication.title}</Link><button className={`tiny-action ${saved ? "saved" : ""}`} onClick={() => toggleSaved(publication.id)} aria-label={saved ? "Remove from saved" : "Save publication"}><Bookmark size={15} fill={saved ? "currentColor" : "none"} /></button><button ref={menuButtonRef} className="tiny-action" aria-label={`More options for ${publication.title}`} aria-haspopup="menu" aria-expanded={menuOpen} onClick={(event) => {
+    <div className="card-title-row"><Link to={`/documents/${publication.id}`} className="card-title">{publication.title}</Link><button className={`tiny-action ${saved ? "saved" : ""}`} onClick={() => authUser ? toggleSaved(publication.id) : setAuthDialogOpen(true)} aria-label={saved ? "Remove from saved" : "Save publication"}><Bookmark size={15} fill={saved ? "currentColor" : "none"} /></button><button ref={menuButtonRef} className="tiny-action" aria-label={`More options for ${publication.title}`} aria-haspopup="menu" aria-expanded={menuOpen} onClick={(event) => {
       if (menuOpen) {
         setMenuOpen(false);
         return;
@@ -292,6 +467,16 @@ function PublicationCard({ publication, progress }: { publication: Publication; 
     }) : <Link to="/playlists/create" onClick={() => setMenuOpen(false)}>Create a playlist</Link>}<Link to="/playlists/create" onClick={() => setMenuOpen(false)}><Plus size={14} /> New playlist</Link></div>, document.body)}
     <Link to={`/authors/${publication.authorId}`} className="card-byline">{publication.author}</Link>
     <div className="card-meta"><span>{publication.kind}</span><span>·</span><span>{publication.minutes} min</span>{publication.price === "Premium" && <span className="premium-tag">PLUS</span>}</div>
+    {authDialogOpen && createPortal(
+      <div className="dialog-scrim" onMouseDown={(event) => { if (event.target === event.currentTarget) setAuthDialogOpen(false); }}>
+        <section className="form-panel club-dialog" role="dialog" aria-modal="true" aria-labelledby="save-auth-title">
+          <div className="dialog-heading"><div><span className="eyebrow">YOUR PERSONAL LIBRARY</span><h2 id="save-auth-title">Create your free account</h2></div><button className="icon-button" onClick={() => setAuthDialogOpen(false)} aria-label="Close dialog"><X size={17} /></button></div>
+          <p>Create your free LibbyApp account to save this favourite read and access your personal library anywhere.</p>
+          <div className="dialog-actions"><button className="secondary-button" onClick={() => setAuthDialogOpen(false)}>Continue exploring</button><button className="secondary-button" onClick={() => navigate("/login")}>Log in</button><button className="primary-button" onClick={() => navigate("/register")}>Create account</button></div>
+        </section>
+      </div>,
+      document.body,
+    )}
   </article>;
 }
 
@@ -323,11 +508,13 @@ function PlaylistCard({ playlist }: { playlist: { id: string; name: string; by: 
 }
 
 function DiscoverPage() {
+  const { items: catalogue, error } = useCataloguePublications();
   const categories = ["All", "Technology", "Climate", "Culture", "Science", "Education"];
   const [category, setCategory] = useState("All");
-  const matching = publications.filter((item) => category === "All" || item.category === category);
+  const matching = catalogue.filter((item) => category === "All" || item.category === category);
   return <div className="content-page">
     <PageHeading eyebrow="A WORLD OF IDEAS" title="Discover" description="Follow your curiosity. There’s always another perspective." />
+    {error && <p className="reader-access-note" role="alert">Couldn't load the catalogue: {error}</p>}
     <div className="topic-tabs">{categories.map((item) => <button key={item} className={category === item ? "selected" : ""} onClick={() => setCategory(item)}>{item}</button>)}</div>
     <section className="discover-feature"><div><span className="eyebrow">THIS WEEK'S COLLECTION</span><h2>Small ideas.<br />Wider horizons.</h2><p>A handpicked reading journey through the things shaping our world.</p><Link to="/playlists/slow-sunday" className="primary-button">Explore the collection <ArrowRight size={16} /></Link></div><div className="feature-covers">{matching.slice(0, 3).map((publication) => <Link key={publication.id} to={`/documents/${publication.id}`}><Cover publication={publication} /></Link>)}</div></section>
     <Shelf title={`${category === "All" ? "Worth your time" : `${category} reads`}`} subtitle={`${matching.length} publications to explore`}>
@@ -338,6 +525,7 @@ function DiscoverPage() {
 }
 
 function SearchPage() {
+  const { items: catalogue, error: catalogueError } = useCataloguePublications();
   const [params, setParams] = useSearchParams();
   const [term, setTerm] = useState(params.get("q") ?? "");
   const [debouncedTerm, setDebouncedTerm] = useState(term);
@@ -348,7 +536,7 @@ function SearchPage() {
     return () => window.clearTimeout(timer);
   }, [term]);
   const normalized = debouncedTerm.trim().toLowerCase();
-  const results = publications.filter((item) => {
+  const results = catalogue.filter((item) => {
     const matchesText = !normalized || `${item.title} ${item.author} ${item.category} ${item.description}`.toLowerCase().includes(normalized);
     const matchesType = type === "All formats" || item.kind === type;
     const matchesLanguage = language === "Any language" || item.language === language;
@@ -357,11 +545,12 @@ function SearchPage() {
   function updateTerm(value: string) { setTerm(value); setParams(value ? { q: value } : {}); }
   return <div className="content-page">
     <PageHeading eyebrow="FIND YOUR NEXT READ" title="Search" description="Books, research, articles, and the people behind them." />
+    {catalogueError && <p className="reader-access-note" role="alert">Couldn't load the catalogue: {catalogueError}</p>}
     <div className="search-page-input"><Search size={20} /><input autoFocus value={term} onChange={(event) => updateTerm(event.target.value)} placeholder="Try “climate”, an author, or a big question…" /></div>
     <div className="filter-row"><label>Format<select value={type} onChange={(event) => setType(event.target.value)}><option>All formats</option><option>Book</option><option>Article</option><option>Research</option></select></label><label>Language<select value={language} onChange={(event) => setLanguage(event.target.value)}><option>Any language</option><option>English</option><option>Italian</option><option>Swahili</option></select></label><button className="quiet-link" onClick={() => { updateTerm(""); setType("All formats"); setLanguage("Any language"); }}><X size={15} /> Clear filters</button></div>
     {normalized && <p className="results-caption">{results.length} results for <strong>“{term}”</strong></p>}
     {results.length ? <div className="card-grid">{results.map((book) => <PublicationCard key={book.id} publication={book} />)}</div> : <EmptyState title="No reads found just yet" detail="Try a different title, topic, or author name." icon={<Search />} />}
-    {!normalized && <Shelf title="Popular right now">{publications.slice(0, 4).map((book) => <PublicationCard key={book.id} publication={book} />)}</Shelf>}
+    {!normalized && <Shelf title="Popular right now">{catalogue.slice(0, 4).map((book) => <PublicationCard key={book.id} publication={book} />)}</Shelf>}
   </div>;
 }
 
@@ -372,6 +561,8 @@ function LibraryPage() {
   const [listView, setListView] = useState(false);
   const savedIds = useLibbyStore((state) => state.savedIds);
   const progress = useLibbyStore((state) => state.progress);
+  const serverHistory = useLibbyStore((state) => state.serverReadingHistory);
+  const authUser = useAuthStore((state) => state.user);
   const playlists = useLibbyStore((state) => state.playlists);
   const selected = publications.filter((item) => {
     if (filter === "Saved") return savedIds.includes(item.id);
@@ -386,6 +577,10 @@ function LibraryPage() {
     .sort((a, b) => sortByTitle ? a.title.localeCompare(b.title) : publications.indexOf(a) - publications.indexOf(b));
   return <div className="content-page">
     <PageHeading eyebrow="YOUR PERSONAL COLLECTION" title="Your library" description="Everything you’ve saved, started, and want to come back to." />
+    {authUser && serverHistory.length > 0 && <section className="library-playlists">
+      <div className="shelf-heading"><h2>Reading history</h2></div>
+      <div className="server-history-list">{serverHistory.map((item) => <ServerHistoryCard key={item.publicationId} item={item} />)}</div>
+    </section>}
     <div className="library-toolbar"><div className="topic-tabs">{["All", "Books", "Articles", "Research", "Saved", "In progress", "Completed"].map((item) => <button key={item} className={filter === item ? "selected" : ""} onClick={() => setFilter(item)}>{item}</button>)}</div><div className="library-view-tools"><label className="library-search"><Search size={14} /><input value={searchText} onChange={(event) => setSearchText(event.target.value)} aria-label="Search your library" placeholder="Search library" /></label><button className="quiet-link" onClick={() => setSortByTitle(!sortByTitle)}><ArrowDownWideNarrow size={16} /> {sortByTitle ? "Title A–Z" : "Recently added"} <ChevronDown size={14} /></button><button className="view-toggle" onClick={() => setListView(!listView)} aria-label={listView ? "Switch to grid view" : "Switch to list view"}>{listView ? <Grid2X2 size={16} /> : <List size={17} />}</button></div></div>
     {selected.length ? <div className={`card-grid ${listView ? "card-list" : ""}`}>{selected.map((item) => <PublicationCard key={item.id} publication={item} progress={progress[item.id] ?? item.progress} />)}</div> : <EmptyState title={searchText ? "No matching reads" : "A fresh page"} detail={searchText ? "Try another title, author, or topic." : "Save a publication or start reading to build your personal library."} icon={<Library />} action={<Link to="/discover" className="primary-button">Explore reads</Link>} />}
     <div className="library-playlists"><div className="shelf-heading"><h2>Your reading playlists</h2><Link to="/playlists" className="shelf-action">See all <ArrowRight size={14} /></Link></div><div className="playlist-row">{playlists.map((playlist, index) => <Link key={playlist.id} to={`/playlists/${playlist.id}`} className="playlist-tile"><span className={`playlist-tile-icon tone-${index % 3}`}><ListMusic /></span><span><b>{playlist.name}</b><small>{playlist.items.length} publications</small></span><ArrowRight size={16} /></Link>)}</div></div>
@@ -451,7 +646,11 @@ function PlaylistPage() {
 
 function PublicationPage() {
   const { id } = useParams();
-  const publication = getPublication(id);
+  const savedPublication = getPublication(id);
+  const [remotePublication, setRemotePublication] = useState<Publication | null>(null);
+  const [readerChapters, setReaderChapters] = useState<ReaderChapterSummary[]>([]);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const publication = useLiveCatalogue ? remotePublication : savedPublication ?? remotePublication;
   const saved = useLibbyStore((state) => state.savedIds.includes(id ?? ""));
   const progress = useLibbyStore((state) => state.progress[id ?? ""]);
   const comments = useLibbyStore((state) => state.comments[id ?? ""] ?? EMPTY_COMMENTS);
@@ -461,7 +660,26 @@ function PublicationPage() {
   const toggleReaction = useLibbyStore((state) => state.togglePublicationReaction);
   const navigate = useNavigate();
   const [commentText, setCommentText] = useState("");
-  if (!publication) return <EmptyState title="We couldn't find that read" detail="It may have moved. Explore something else instead." icon={<BookOpen />} action={<Link to="/discover" className="primary-button">Discover reads</Link>} />;
+  useEffect(() => {
+    if (!id || (!useLiveCatalogue && savedPublication)) return;
+    let active = true;
+    setDetailError(null);
+    setRemotePublication(null);
+    setReaderChapters([]);
+    void Promise.all([getReaderPublication(id), listReaderChapters(id)])
+      .then(([record, response]) => {
+        if (!active) return;
+        setRemotePublication(toReaderPublication(record));
+        setReaderChapters(response.chapters);
+      })
+      .catch((cause: unknown) => {
+        if (active) setDetailError(cause instanceof Error ? cause.message : "Unable to load this publication.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, savedPublication]);
+  if (!publication) return <EmptyState title={detailError ? "We couldn't load that read" : "Loading publication"} detail={detailError ?? "Retrieving the published book details."} icon={<BookOpen />} action={<Link to="/discover" className="primary-button">Discover reads</Link>} />;
   const author = authors.find((item) => item.id === publication.authorId);
   function submitComment(event: FormEvent) {
     event.preventDefault();
@@ -477,7 +695,7 @@ function PublicationPage() {
       <div className="detail-facts"><span><BookOpen size={15} /> {publication.minutes} min read</span><span><Globe2 size={15} /> {publication.language}</span><span className={publication.price === "Free" ? "free-tag" : "premium-tag"}>{publication.price}</span></div>
       <div className="detail-actions"><button className="primary-button" onClick={() => navigate(`/read/${publication.id}`)}><BookOpen size={16} /> {progress ? "Continue reading" : "Read now"}</button><button className="secondary-button" onClick={() => { toggleSaved(publication.id); toast.success(saved ? "Removed from your library" : "Saved to your library"); }}><Bookmark size={16} fill={saved ? "currentColor" : "none"} /> {saved ? "Saved" : "Save"}</button><button className="icon-button round-button" onClick={() => { navigator.clipboard?.writeText(window.location.href); toast.success("Link copied"); }} aria-label="Share publication"><Share2 size={17} /></button></div>
     </div></div>
-    <div className="detail-lower"><section><div className="shelf-heading"><h2>About this read</h2></div><p className="body-copy">{publication.description} This {publication.kind.toLowerCase()} is part of LibbyApp’s growing collection of independent voices and meaningful ideas. Read at your pace, save a passage, and share what stays with you.</p><h3>Inside this publication</h3>{["A question worth asking", "What the evidence tells us", "Room for a different future"].map((chapter, i) => <button className="chapter-row" key={chapter} onClick={() => navigate(`/read/${publication.id}#chapter-${i + 1}`)}><span>0{i + 1}</span><b>{chapter}</b><span>{Math.max(3, Math.round(publication.minutes / 3))} min</span><BookOpen size={15} /></button>)}</section>
+    <div className="detail-lower"><section><div className="shelf-heading"><h2>About this read</h2></div><p className="body-copy">{publication.description}</p><h3>Published chapters</h3>{readerChapters.length ? readerChapters.map((chapter, index) => <button className="chapter-row" key={chapter.id} disabled={!chapter.accessible} onClick={() => chapter.accessible ? navigate(`/read/${publication.id}?chapter=${encodeURIComponent(chapter.id)}`) : toast.error("This chapter requires an active purchase or entitlement.")}><span>{String(index + 1).padStart(2, "0")}</span><b>{chapter.title}</b>{chapter.accessible ? <BookOpen size={15} /> : <LockKeyhole size={15} />}</button>) : <p className="reader-access-note">{detailError ?? "No published chapters are available yet."}</p>}</section>
       <aside className="about-author"><span className="eyebrow">ABOUT THE AUTHOR</span>{author && <><img src={author.avatar} alt={author.name} /><Link to={`/authors/${author.id}`}><h3>{author.name}</h3></Link><p>{author.bio}</p><FollowButton author={author} /></>}</aside>
     </div>
     <section className="comments-section">
@@ -491,45 +709,269 @@ function PublicationPage() {
 
 function ReaderPage() {
   const { id } = useParams();
-  const location = useLocation();
-  const publication = getPublication(id);
+  const [readerParams] = useSearchParams();
+  const requestedChapterId = readerParams.get("chapter");
+  const [record, setRecord] = useState<ReaderPublicationRecord | null>(null);
+  const [chapters, setChapters] = useState<ReaderChapterSummary[]>([]);
+  const [chapter, setChapter] = useState<ReaderChapterContent | null>(null);
+  const [selectedChapterId, setSelectedChapterId] = useState<string | null>(null);
+  const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [hasInteracted, setHasInteracted] = useState(false);
+  const restoredChapterId = useRef<string | null>(null);
   const startReading = useLibbyStore((state) => state.startReading);
+  const setCurrentPublication = useLibbyStore((state) => state.setCurrentPublication);
   const theme = useLibbyStore((state) => state.readerTheme);
   const setTheme = useLibbyStore((state) => state.setReaderTheme);
   const fontSize = useLibbyStore((state) => state.fontSize);
   const setFontSize = useLibbyStore((state) => state.setFontSize);
-  const progress = useLibbyStore((state) => state.progress[id ?? ""] ?? publication?.progress ?? 0);
+  const progress = useLibbyStore((state) => state.progress[id ?? ""] ?? 0);
   const setProgress = useLibbyStore((state) => state.setProgress);
-  const bookmarks = useLibbyStore((state) => state.bookmarks[id ?? ""] ?? EMPTY_BOOKMARKS);
-  const toggleBookmark = useLibbyStore((state) => state.toggleBookmark);
+  const updateServerReadingProgress = useLibbyStore((state) => state.updateServerReadingProgress);
+  const authUser = useAuthStore((state) => state.user);
+
   useEffect(() => {
-    if (publication) startReading(publication.id);
-  }, [publication, startReading]);
+    if (!id) return;
+    let active = true;
+    setLoading(true);
+    setError(null);
+    setRecord(null);
+    setChapters([]);
+    setChapter(null);
+    setSelectedChapterId(null);
+    setHasInteracted(false);
+    restoredChapterId.current = null;
+    void Promise.all([getReaderPublication(id), listReaderChapters(id)])
+      .then(async ([publication, chapterList]) => {
+        if (!active) return;
+        setRecord(publication);
+        setChapters(chapterList.chapters);
+        setCurrentPublication(toReaderPublication(publication));
+        startReading(publication.slug);
+        const accessible = chapterList.chapters.filter((item) => item.accessible);
+        let resumeChapterId = accessible.some((item) => item.id === requestedChapterId)
+          ? requestedChapterId
+          : null;
+        if (authUser) {
+          try {
+            const history = await getReadingHistory();
+            const previous = history.data.find(
+              (item) => item.publicationId === publication.id,
+            );
+            if (previous) {
+              const previousChapterId = previous.currentChapterId;
+              if (!resumeChapterId && previousChapterId && accessible.some((item) => item.id === previousChapterId)) {
+                resumeChapterId = previousChapterId;
+              }
+              setProgress(publication.slug, Number(previous.percentComplete));
+            }
+          } catch {
+            toast.error("Couldn't load your saved reading position.");
+          }
+          try {
+            setBookmarks(await getBookmarks());
+          } catch {
+            toast.error("Couldn't load your bookmarks.");
+          }
+        }
+        const initialChapter = accessible.find((item) => item.id === resumeChapterId)
+          ?? accessible[0];
+        setSelectedChapterId(initialChapter?.id ?? null);
+      })
+      .catch((loadError: unknown) => {
+        if (active) {
+          setError(loadError instanceof Error ? loadError.message : "Unable to load this publication.");
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, requestedChapterId, authUser, setCurrentPublication, setProgress, startReading]);
+
   useEffect(() => {
-    const sectionId = location.hash.slice(1);
-    if (sectionId) document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [location.hash, publication?.id]);
-  if (!publication) return <EmptyState title="This page is missing" detail="Choose a publication to start reading." icon={<BookOpen />} action={<Link to="/discover" className="primary-button">Find a read</Link>} />;
-  const sections = ["A question worth asking", "What the evidence tells us", "Room for a different future"];
-  const nextProgress = Math.min(progress + 12, 100);
+    if (!record || !selectedChapterId) return;
+    let active = true;
+    setChapter(null);
+    void getReaderChapter(record.slug, selectedChapterId)
+      .then((loadedChapter) => {
+        if (active) {
+          setChapter(loadedChapter);
+          setError(null);
+        }
+      })
+      .catch((loadError: unknown) => {
+        if (active) {
+          setError(loadError instanceof Error ? loadError.message : "Unable to load this chapter.");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [record, selectedChapterId]);
+
+  const selectedIndex = chapters.findIndex((item) => item.id === selectedChapterId);
+  const selectedSummary = chapters[selectedIndex];
+  const currentBookmark = bookmarks.find((item) => item.chapterId === selectedChapterId);
+
+  useEffect(() => {
+    if (!authUser || !chapter || !record || !selectedSummary
+      || chapter.id !== selectedSummary.id || hasInteracted
+      || restoredChapterId.current === chapter.id || progress <= 0) return;
+    const container = document.querySelector<HTMLElement>(".page-scroll");
+    const content = document.querySelector<HTMLElement>(".reader-chapter-content");
+    if (!container || !content) return;
+    const fraction = Math.max(
+      0,
+      Math.min(1, (progress / 100) * chapters.length - selectedIndex),
+    );
+    const containerTop = container.getBoundingClientRect().top;
+    const contentTop = content.getBoundingClientRect().top - containerTop + container.scrollTop;
+    const target = Math.max(0, contentTop + content.offsetHeight * fraction);
+    restoredChapterId.current = chapter.id;
+    const frame = window.requestAnimationFrame(() => {
+      container.scrollTo({ top: target, behavior: "auto" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [authUser, chapter, chapters.length, hasInteracted, progress, record, selectedIndex, selectedSummary]);
+
+  useEffect(() => {
+    if (!authUser || !record || !chapter || !selectedSummary
+      || chapter.id !== selectedSummary.id || !hasInteracted) return;
+    const timer = window.setTimeout(() => {
+      void saveReadingProgress(record.id, {
+        currentChapterId: chapter.id,
+        percentComplete: Math.round(progress * 100) / 100,
+      }).then((saved) => {
+        updateServerReadingProgress({
+          publicationId: saved.publicationId,
+          slug: saved.publication.slug,
+          title: saved.publication.title,
+          currentChapterId: saved.currentChapterId,
+          currentChapterTitle: saved.currentChapter?.title ?? null,
+          percentComplete: Number(saved.percentComplete),
+          lastReadAt: saved.lastReadAt,
+        });
+      }).catch(() => toast.error("Couldn't save your reading progress."));
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [authUser, chapter, hasInteracted, progress, record, selectedSummary, updateServerReadingProgress]);
+
+  useEffect(() => {
+    if (!chapter || !record || !selectedSummary || chapter.id !== selectedSummary.id) return;
+    const container = document.querySelector<HTMLElement>(".page-scroll");
+    const content = document.querySelector<HTMLElement>(".reader-chapter-content");
+    if (!container || !content) return;
+    const updateProgress = () => {
+      const containerTop = container.getBoundingClientRect().top;
+      const contentTop = content.getBoundingClientRect().top - containerTop + container.scrollTop;
+      const contentHeight = Math.max(content.offsetHeight, 1);
+      const progressInChapter = Math.max(
+        0,
+        Math.min(1, (container.scrollTop - contentTop) / contentHeight),
+      );
+      const updatedProgress = Math.round(
+        ((selectedIndex + progressInChapter) / Math.max(chapters.length, 1)) * 100,
+      );
+      setProgress(record.slug, updatedProgress);
+      setHasInteracted(true);
+    };
+    container.addEventListener("scroll", updateProgress, { passive: true });
+    return () => container.removeEventListener("scroll", updateProgress);
+  }, [chapter, chapters.length, record, selectedIndex, selectedSummary, setProgress]);
+
+  if (loading) {
+    return <EmptyState title="Loading your reader" detail="Retrieving the published chapters." icon={<BookOpen />} />;
+  }
+  if (error && !record) {
+    return <EmptyState title="This read is unavailable" detail={error} icon={<BookOpen />} action={<Link to="/discover" className="primary-button">Find a read</Link>} />;
+  }
+  if (!record) return null;
+
+  const publication = toReaderPublication(record);
+  const accessibleChapters = chapters.filter((item) => item.accessible);
+  const handleChapterSelect = (nextChapter: ReaderChapterSummary) => {
+    if (!nextChapter.accessible) {
+      toast.error("This chapter requires an active purchase or entitlement.");
+      return;
+    }
+    const nextIndex = chapters.findIndex((item) => item.id === nextChapter.id);
+    setChapter(null);
+    setError(null);
+    setSelectedChapterId(nextChapter.id);
+    setProgress(publication.id, Math.round((nextIndex / Math.max(chapters.length, 1)) * 100));
+    setHasInteracted(true);
+    const container = document.querySelector<HTMLElement>(".page-scroll");
+    if (container) container.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  const toggleChapterBookmark = async () => {
+    if (!authUser || !selectedSummary || !record || !chapter || chapter.id !== selectedSummary.id) {
+      toast.error("Sign in to save chapter bookmarks.");
+      return;
+    }
+    try {
+      if (currentBookmark) {
+        await removeBookmark(currentBookmark.id);
+        setBookmarks((items) => items.filter((item) => item.id !== currentBookmark.id));
+        toast.success("Bookmark removed.");
+      } else {
+        const created = await createChapterBookmark({
+          publicationId: record.id,
+          chapterId: chapter.id,
+          label: chapter.title,
+          locator: chapter.id,
+        });
+        setBookmarks((items) => [created, ...items]);
+        toast.success("Chapter bookmarked.");
+      }
+    } catch {
+      toast.error("Couldn't update this bookmark.");
+    }
+  };
+  const handleProgressScroll = () => {
+    const nextChapter = chapters[selectedIndex + 1];
+    if (nextChapter && !nextChapter.accessible) {
+      toast.error("This chapter requires an active purchase or entitlement.");
+    } else if (nextChapter?.accessible) handleChapterSelect(nextChapter);
+    else if (selectedIndex === chapters.length - 1) {
+      setProgress(publication.id, 100);
+      setHasInteracted(true);
+    }
+  };
   return <div className={`reader-page reader-${theme}`}>
-    <div className="reader-toolbar"><Link to={`/documents/${publication.id}`} className="back-link"><ArrowLeft size={16} /><span>Back to publication</span></Link><div className="reader-tools">
+    <div className="reader-toolbar"><Link to="/library" className="back-link"><ArrowLeft size={16} /><span>Back to library</span></Link><div className="reader-tools">
       <button className="reader-control" onClick={() => setFontSize(Math.max(15, fontSize - 1))} aria-label="Decrease font size">A−</button><button className="reader-control" onClick={() => setFontSize(Math.min(25, fontSize + 1))} aria-label="Increase font size">A+</button>
       <select aria-label="Reader theme" value={theme} onChange={(event) => setTheme(event.target.value as "dark" | "light" | "sepia")}><option value="dark">Night</option><option value="light">Light</option><option value="sepia">Sepia</option></select>
-      <button className={`reader-control ${bookmarks.includes(progress) ? "bookmark-active" : ""}`} onClick={() => { toggleBookmark(publication.id, progress); toast.success(bookmarks.includes(progress) ? "Bookmark removed" : "Passage bookmarked"); }} aria-label="Bookmark this passage"><Bookmark size={16} /></button>
+      <button className={`reader-control ${currentBookmark ? "bookmark-active" : ""}`} onClick={() => void toggleChapterBookmark()} aria-label={currentBookmark ? "Remove chapter bookmark" : "Bookmark chapter"}><Bookmark size={16} /></button>
     </div></div>
     <article className="reading-content" style={{ fontSize: `${fontSize}px` }}>
       <div className="reader-kicker">{publication.category} <span>·</span> {publication.minutes} MIN READ</div>
       <h1>{publication.title}</h1><p className="reader-byline">By {publication.author} <span>·</span> {publication.language}</p>
       <div className="reading-progress-label"><span>YOUR PROGRESS</span><b>{progress}%</b></div><div className="reading-progress-track"><i style={{ width: `${progress}%` }} /></div>
-      <p className="reader-lead">{publication.description}</p>
-      <p>Every meaningful change begins with attention: the choice to notice what is here, before rushing toward what comes next. In a world that rewards speed, this small act can feel almost radical.</p>
-      <p>Across communities and disciplines, people are finding new ways to make space for the questions that matter. Their work is rarely a straight line. It is a practice of listening, testing an idea, and being open to what the evidence reveals.</p>
-      {sections.map((section, index) => <section id={`chapter-${index + 1}`} key={section}><h2>{section}</h2><p>{index === 0 ? publication.description : "The strongest ideas are generous enough to be questioned. When we bring different experiences to the same table, the picture grows more honest—and our possible futures grow wider."}</p><p>It asks us to think carefully about the systems we inherit and the ones we can still shape. Not with certainty, but with curiosity, care, and a willingness to learn together.</p>{index === 0 && <blockquote>“Pay attention to what you pay attention to. It is the beginning of every change.”</blockquote>}</section>)}
-      <div className="reader-next"><span className="eyebrow">UP NEXT</span><h2>A new way to see the familiar</h2><button className="primary-button" onClick={() => setProgress(publication.id, nextProgress)}>{progress >= 88 ? "Finish reading" : "Continue reading"} <ArrowRight size={16} /></button></div>
-      {bookmarks.length > 0 && <div className="bookmark-list"><Bookmark size={15} /> {bookmarks.length} saved {bookmarks.length === 1 ? "bookmark" : "bookmarks"} in this read</div>}
+      <nav className="reader-chapter-nav" aria-label="Published chapters">
+        {chapters.map((item, index) => <button key={item.id} className={item.id === selectedChapterId ? "selected" : ""} disabled={!item.accessible} onClick={() => handleChapterSelect(item)}>
+          <span>{String(index + 1).padStart(2, "0")}</span>{item.title}{!item.accessible && <LockKeyhole size={14} aria-label="Entitlement required" />}
+        </button>)}
+      </nav>
+      {selectedSummary && <section className="reader-chapter-content" aria-live="polite">
+        <h2>{selectedSummary.title}</h2>
+        {chapter ? (chapter.body ?? "").split(/\r?\n\s*\r?\n/).filter(Boolean).map((paragraph, index) => <p key={`${chapter.id}-${index}`}>{paragraph}</p>) : <p>{error ?? "Loading chapter content…"}</p>}
+      </section>}
+      {!accessibleChapters.length && <p className="reader-access-note">No chapters are currently available to your account. Sign in with an entitled account to continue reading.</p>}
+      {error && record && <p className="reader-access-note" role="alert">{error}</p>}
+      {selectedSummary && <div className="reader-next">
+        <span className="eyebrow">{selectedIndex === chapters.length - 1 ? "END OF PUBLICATION" : "UP NEXT"}</span>
+        <h2>{chapters[selectedIndex + 1]?.title ?? "You’ve reached the final chapter."}</h2>
+        <button className="primary-button" onClick={handleProgressScroll} disabled={!chapter}>
+          {selectedIndex === chapters.length - 1 ? "Finish reading" : "Continue reading"} <ArrowRight size={16} />
+        </button>
+      </div>}
+      {bookmarks.filter((item) => item.publicationId === record.id).length > 0 && <div className="bookmark-list"><Bookmark size={15} /> {bookmarks.filter((item) => item.publicationId === record.id).length} saved chapter {bookmarks.filter((item) => item.publicationId === record.id).length === 1 ? "bookmark" : "bookmarks"}</div>}
     </article>
-    <div className="reader-footer"><span>Reading progress</span><div className="reading-progress-track"><i style={{ width: `${progress}%` }} /></div><button onClick={() => setProgress(publication.id, nextProgress)}>{progress}% <ArrowRight size={15} /></button></div>
+    <div className="reader-footer"><span>Reading progress</span><div className="reading-progress-track"><i style={{ width: `${progress}%` }} /></div><span>{progress}%</span></div>
   </div>;
 }
 
@@ -587,6 +1029,7 @@ function FollowingPage() {
 
 function ProfilePage({ editing = false }: { editing?: boolean }) {
   const [isEditing, setIsEditing] = useState(editing);
+  const authUser = useAuthStore((state) => state.user);
   const selectedInterests = useLibbyStore((state) => state.interests);
   const setInterests = useLibbyStore((state) => state.setInterests);
   const saved = useLibbyStore((state) => state.savedIds);
@@ -598,7 +1041,7 @@ function ProfilePage({ editing = false }: { editing?: boolean }) {
   function save() { setIsEditing(false); toast.success("Your reading preferences were saved"); }
   return <div className="content-page profile-page">
     <PageHeading eyebrow="YOUR READING LIFE" title={isEditing ? "Make it yours" : "Your profile"} description={isEditing ? "A few details help us find reads that feel like you." : "A space for the ideas you follow and the reads you share."} action={!isEditing && <button className="secondary-button" onClick={() => setIsEditing(true)}>Edit profile</button>} />
-    <div className="profile-summary"><span className="profile-avatar-large">A</span><div><h2>Alex Morgan</h2><span>@alexmorgan · Reader since 2024</span><p>Curious about technology, culture, and how we make a better world together.</p></div></div>
+    <div className="profile-summary"><span className="profile-avatar-large">{authUser?.profile?.displayName?.[0]?.toUpperCase() ?? authUser?.username?.[0]?.toUpperCase() ?? "G"}</span><div><h2>{authUser?.profile?.displayName ?? "Guest reader"}</h2><span>{authUser ? `@${authUser.username} · ${authUser.role.charAt(0) + authUser.role.slice(1).toLowerCase()} account` : "Public browsing · no account required"}</span><p>{authUser?.profile?.bio ?? "Curious about technology, culture, and the ideas that make a life."}</p></div></div>
     {isEditing ? <section className="preferences-panel"><div className="shelf-heading"><div><h2>Topics you’re into</h2><p>Choose as many as you like. You can change these later.</p></div></div><div className="interest-chips">{interests.map((interest) => <button key={interest} className={selectedInterests.includes(interest) ? "selected" : ""} onClick={() => toggle(interest)}>{selectedInterests.includes(interest) && <Check size={14} />}{interest}</button>)}</div><label className="profile-bio-label">A little about you<textarea defaultValue="Curious about technology, culture, and how we make a better world together." rows={4} /></label><div className="privacy-options"><h3>Privacy</h3><label><input type="checkbox" checked={profilePublic} onChange={(event) => setProfilePrivacy("profilePublic", event.target.checked)} /><span><b>Public profile</b><small>Let other readers find and follow your profile.</small></span></label><label><input type="checkbox" checked={readingActivityPublic} onChange={(event) => setProfilePrivacy("readingActivityPublic", event.target.checked)} /><span><b>Share reading activity</b><small>Show your reading updates to your community.</small></span></label></div><button className="primary-button" onClick={save}><Check size={16} /> Save changes</button></section> : <>
       <div className="profile-stats"><div><b>{saved.length}</b><span>Saved reads</span></div><div><b>{playlists.length}</b><span>Playlists</span></div><div><b>{selectedInterests.length}</b><span>Interests</span></div></div>
       <Shelf title="Interests that guide your feed">{selectedInterests.map((interest) => <span className="interest-pill" key={interest}>{interest}</span>)}</Shelf>
@@ -608,7 +1051,13 @@ function ProfilePage({ editing = false }: { editing?: boolean }) {
 }
 
 function ActivityPage() {
-  return <div className="content-page"><PageHeading eyebrow="A LITTLE INSPIRATION FROM OTHERS" title="Reading activity" description="See what thoughtful readers are exploring this week." /><div className="activity-feed">{[
+  const serverHistory = useLibbyStore((state) => state.serverReadingHistory);
+  const authUser = useAuthStore((state) => state.user);
+  return <div className="content-page"><PageHeading eyebrow="A LITTLE INSPIRATION FROM OTHERS" title="Reading activity" description="See what thoughtful readers are exploring this week." />
+    {authUser && <section className="library-playlists"><div className="shelf-heading"><div><h2>Your reading history</h2><p>Synced across your web and mobile devices.</p></div></div>
+      {serverHistory.length ? <div className="server-history-list">{serverHistory.map((item) => <ServerHistoryCard key={item.publicationId} item={item} />)}</div> : <EmptyState title="No reading history yet" detail="Start a published chapter and your progress will appear here." icon={<BookOpen />} />}
+    </section>}
+    <div className="activity-feed">{[
     ["Maya Chen", "finished reading", "The Quiet Signal", "2 hours ago"],
     ["Samuel Okafor", "added a new read to", "Climate, With Hope", "Yesterday"],
     ["Elena Rossi", "shared a thought on", "Small Rituals, Big Days", "2 days ago"],
@@ -652,83 +1101,458 @@ function OrganizationsPage() {
 }
 
 function StudioPage() {
-  const title = useLibbyStore((state) => state.draftTitle);
-  const publicationStatus = useLibbyStore((state) => state.publicationStatus);
-  return <div className="content-page"><PageHeading eyebrow="YOUR CREATOR SPACE" title="Creator Studio" description="Bring your ideas to readers around the world." action={<Link className="primary-button" to="/studio/publications/new"><Plus size={16} /> New publication</Link>} /><section className="studio-welcome"><div><span className="eyebrow">YOUR CREATOR OVERVIEW</span><h2>A good idea deserves a reader.</h2><p>Write, publish, and grow your audience—all in one thoughtful space.</p><Link to="/studio/publications/new" className="text-button">Start writing <ArrowRight size={15} /></Link></div><span className="studio-mark"><Feather size={40} /></span></section><div className="studio-metrics"><div><span>Reads this month</span><b>1,284</b><small>↑ 18% from last month</small></div><div><span>Followers</span><b>248</b><small>Readers who follow your work</small></div><div><span>Estimated earnings</span><b>$42.80</b><small>Demo estimate · not a real payout</small></div></div><div className="shelf-heading"><div><h2>Your publications</h2><p>Manage drafts and published work</p></div><Link to="/studio/publications/new" className="shelf-action">New draft <Plus size={14} /></Link></div><div className="studio-publication">{title ? <><span className="draft-icon"><FileText /></span><span><b>{title}</b><small>{publicationStatus === "published" ? "Published in demo · Saved on this device" : "Draft · Saved on this device"}</small></span><Link to="/studio/publications/new" className="secondary-button">{publicationStatus === "published" ? "Edit publication" : "Continue editing"}</Link></> : <><span className="draft-icon"><FileText /></span><span><b>Your first story starts here</b><small>Drafts are saved on this device</small></span><Link to="/studio/publications/new" className="secondary-button">Write a draft</Link></>}</div><div className="demo-notice"><CircleHelp size={16} /><span>Creator metrics and earnings shown here are sample data for the demo. No real payments are made.</span></div></div>;
+  const [books, setBooks] = useState<CreatorBook[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  async function refresh() {
+    setLoading(true);
+    try {
+      setBooks(await listCreatorBooks());
+      setError("");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not load your books.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  async function changeStatus(book: CreatorBook, status: "publish" | "hide" | "draft") {
+    try {
+      await setBookStatus(book.id, status);
+      await refresh();
+      toast.success(status === "publish" ? "Book published" : status === "hide" ? "Book hidden" : "Book moved to drafts");
+    } catch (requestError) {
+      toast.error(requestError instanceof Error ? requestError.message : "Could not update book status.");
+    }
+  }
+
+  async function removeBook(book: CreatorBook) {
+    if (!window.confirm(`Delete “${book.title}”? This cannot be undone.`)) return;
+    try {
+      await deleteCreatorBook(book.id);
+      setBooks((current) => current.filter((item) => item.id !== book.id));
+      toast.success("Book deleted");
+    } catch (requestError) {
+      toast.error(requestError instanceof Error ? requestError.message : "Could not delete this book.");
+    }
+  }
+
+  return (
+    <div className="content-page">
+      <PageHeading
+        eyebrow="YOUR CREATOR SPACE"
+        title="Creator Studio"
+        description="Create a book, organize its chapters, and publish when it is ready."
+        action={<Link className="primary-button" to="/studio/publications/new"><Plus size={16} /> New book</Link>}
+      />
+      {error && <p className="creator-error" role="alert">{error}</p>}
+      {loading ? <p>Loading your books…</p> : books.length ? (
+        <div className="creator-book-list">
+          {books.map((book) => (
+            <article className="creator-book-row" key={book.id}>
+              {book.media[0]?.url
+                ? <img src={book.media[0].url} alt="" />
+                : <span className="creator-book-placeholder"><BookOpen size={22} /></span>}
+              <div className="creator-book-summary">
+                <span className={`creator-status status-${book.status.toLowerCase()}`}>{book.status}</span>
+                <h2>{book.title}</h2>
+                <p>{book.chapters.length} {book.chapters.length === 1 ? "chapter" : "chapters"} · {book.languageCode}</p>
+              </div>
+              <Link className="secondary-button" to={`/studio/publications/${book.id}/edit`}>Manage book</Link>
+              {book.status === "PUBLISHED"
+                ? <button className="secondary-button" onClick={() => void changeStatus(book, "hide")}>Hide</button>
+                : (book.status === "DRAFT" || book.status === "HIDDEN")
+                  ? <button className="secondary-button" onClick={() => void changeStatus(book, "publish")}>Publish</button>
+                  : <span className="creator-status">{book.status}</span>}
+              <button className="quiet-link" onClick={() => void removeBook(book)}>Delete</button>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <EmptyState
+          title="Start your first book"
+          detail="Add the details, write chapters, then publish when you are ready."
+          icon={<Feather />}
+          action={<Link className="primary-button" to="/studio/publications/new">Create a book</Link>}
+        />
+      )}
+    </div>
+  );
 }
 
 function EditorPage() {
-  const draftTitle = useLibbyStore((state) => state.draftTitle);
-  const draftBody = useLibbyStore((state) => state.draftBody);
-  const publicationStatus = useLibbyStore((state) => state.publicationStatus);
-  const saveDraft = useLibbyStore((state) => state.saveDraft);
-  const publishDraft = useLibbyStore((state) => state.publishDraft);
-  const [title, setTitle] = useState(draftTitle);
-  const [body, setBody] = useState(draftBody);
-  const [published, setPublished] = useState(publicationStatus === "published");
-  const save = () => { saveDraft(title, body); setPublished(false); toast.success("Draft saved on this device"); };
-  function publish() {
-    if (!title.trim() || !body.trim()) { toast.error("Add a title and a little writing before publishing."); return; }
-    publishDraft(title, body);
-    setPublished(true);
-    toast.success("Your demo publication is live");
-  }
-  return <div className="content-page editor-page"><Link to="/studio" className="back-link"><ArrowLeft size={16} /> Creator Studio</Link><div className="editor-header"><div><span className="eyebrow">ARTICLE EDITOR</span><h1>{published ? "Your story is ready" : "Start with a story"}</h1><p>Drafts are saved in this browser. Publishing is simulated in demo mode.</p></div><div><button className="secondary-button" onClick={save}>Save draft</button><button className="primary-button" onClick={publish}><Sparkles size={15} /> Publish</button></div></div><div className="editor-workspace"><MediaUploadPanel /><label>Publication title<input value={title} onChange={(event) => { const value = event.target.value; setTitle(value); saveDraft(value, body); setPublished(false); }} placeholder="A title that invites someone in" /></label><div className="editor-toolbar"><button aria-label="Bold" onClick={() => { const value = `${body} **bold text**`; setBody(value); saveDraft(title, value); setPublished(false); }}><b>B</b></button><button aria-label="Italic" onClick={() => { const value = `${body} *emphasis*`; setBody(value); saveDraft(title, value); setPublished(false); }}><i>I</i></button><button aria-label="Add heading" onClick={() => { const value = `${body}\n\n## A new section\n`; setBody(value); saveDraft(title, value); setPublished(false); }}>H2</button><span>Markdown-friendly editor</span></div><textarea className="writing-area" value={body} onChange={(event) => { const value = event.target.value; setBody(value); saveDraft(title, value); setPublished(false); }} placeholder="The first sentence is a beginning. Put your thoughts here…" /><div className="editor-footer"><span>{body.trim() ? body.trim().split(/\s+/).length : 0} words · Auto-saved locally</span><button className="quiet-link" onClick={() => { setTitle(""); setBody(""); saveDraft("", ""); setPublished(false); toast.message("Draft cleared"); }}>Clear draft</button></div></div><div className="demo-notice"><LockKeyhole size={16} /><span>Demo mode: selected media is previewed locally only, and publishing does not send content to a server. Real creator accounts and uploads require backend authorization.</span></div></div>;
-}
-
-function MediaUploadPanel() {
-  const [coverUrl, setCoverUrl] = useState<string | null>(null);
-  const [coverName, setCoverName] = useState("");
-  const [documentName, setDocumentName] = useState("");
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const isNew = !id || id === "new";
+  const [book, setBook] = useState<CreatorBook | null>(null);
+  const [form, setForm] = useState<BookInput>({
+    title: "",
+    languageCode: "en",
+    access: "FREE",
+    currency: "USD",
+  });
+  const [loading, setLoading] = useState(!isNew);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [chapterId, setChapterId] = useState<string | null>(null);
+  const [chapterTitle, setChapterTitle] = useState("");
+  const [chapterBody, setChapterBody] = useState("");
+  const [chapterIsFree, setChapterIsFree] = useState(true);
   const coverInput = useRef<HTMLInputElement>(null);
-  const documentInput = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (!coverUrl) return;
-    return () => URL.revokeObjectURL(coverUrl);
-  }, [coverUrl]);
 
-  function chooseFile(event: ChangeEvent<HTMLInputElement>, kind: "cover" | "document") {
+  async function refreshBook(bookId: string) {
+    const updated = await getCreatorBook(bookId);
+    setBook(updated);
+    setForm({
+      title: updated.title,
+      subtitle: updated.subtitle,
+      description: updated.description,
+      languageCode: updated.languageCode,
+      isbn: updated.isbn,
+      pageCount: updated.pageCount,
+      access: updated.access,
+      priceMinor: updated.priceMinor,
+      currency: updated.currency,
+    });
+  }
+
+  useEffect(() => {
+    if (isNew || !id) return;
+    let active = true;
+    setLoading(true);
+    void getCreatorBook(id)
+      .then((loaded) => {
+        if (!active) return;
+        setBook(loaded);
+        setForm({
+          title: loaded.title,
+          subtitle: loaded.subtitle,
+          description: loaded.description,
+          languageCode: loaded.languageCode,
+          isbn: loaded.isbn,
+          pageCount: loaded.pageCount,
+          access: loaded.access,
+          priceMinor: loaded.priceMinor,
+          currency: loaded.currency,
+        });
+      })
+      .catch((requestError: unknown) => {
+        if (active) setError(requestError instanceof Error ? requestError.message : "Could not load this book.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [id, isNew]);
+
+  function updateForm<Key extends keyof BookInput>(key: Key, value: BookInput[Key]) {
+    setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  async function saveBook(event?: FormEvent) {
+    event?.preventDefault();
+    if (!form.title.trim()) {
+      setError("Enter a book title before saving.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const input = { ...form, title: form.title.trim() };
+      const saved = book
+        ? await updateCreatorBook(book.id, input)
+        : await createCreatorBook(input);
+      setBook(saved);
+      toast.success(book ? "Book details saved" : "Book draft created");
+      if (!book) navigate(`/studio/publications/${saved.id}/edit`, { replace: true });
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not save this book.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changeBookStatus(status: "publish" | "hide" | "draft") {
+    if (!book) return;
+    setBusy(true);
+    try {
+      setBook(await setBookStatus(book.id, status));
+      toast.success(status === "publish" ? "Book published" : status === "hide" ? "Book hidden" : "Book moved to drafts");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not change book status.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function uploadCover(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = "";
     if (!file) return;
-    const validationError = validateMediaFile(file, kind);
-    if (validationError) {
-      setError(validationError);
+    if (!book) {
+      setError("Save the book before uploading its cover.");
       return;
     }
+    setBusy(true);
     setError("");
-    if (kind === "cover") {
-      setCoverUrl(createLocalMediaPreview(file));
-      setCoverName(file.name);
-    } else {
-      setDocumentName(file.name);
+    try {
+      await uploadBookCover(file, book.id);
+      await refreshBook(book.id);
+      toast.success("Cover uploaded");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not upload the cover.");
+    } finally {
+      setBusy(false);
     }
   }
 
-  return <section className="media-picker" aria-label="Publication media">
-    <div className="media-picker-heading"><span className="eyebrow">PUBLICATION MEDIA</span><span>Local preview only</span></div>
-    <div className="media-picker-controls">
-      <div className="cover-picker">
-        {coverUrl ? <img src={coverUrl} alt="Selected cover preview" /> : <span className="cover-placeholder"><BookOpen size={20} />Cover</span>}
-        <div><b>{coverName || "Add a cover"}</b><small>JPG, PNG, WebP, AVIF · Up to 5 MB</small><button type="button" className="quiet-link" onClick={() => coverInput.current?.click()}>{coverName ? "Replace cover" : "Choose cover"}</button></div>
-        {coverName && <button type="button" className="tiny-action" aria-label="Remove cover preview" onClick={() => { setCoverUrl(null); setCoverName(""); }}><X size={15} /></button>}
-        <input ref={coverInput} type="file" accept="image/jpeg,image/png,image/webp,image/avif" hidden onChange={(event) => chooseFile(event, "cover")} />
+  function editChapter(chapter: CreatorChapter) {
+    setChapterId(chapter.id);
+    setChapterTitle(chapter.title);
+    setChapterBody(chapter.body ?? "");
+    setChapterIsFree(chapter.isFree);
+  }
+
+  function resetChapterForm() {
+    setChapterId(null);
+    setChapterTitle("");
+    setChapterBody("");
+    setChapterIsFree(true);
+  }
+
+  async function saveChapter(event: FormEvent) {
+    event.preventDefault();
+    if (!book || !chapterTitle.trim()) {
+      setError("Enter a chapter title before saving.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const input = { title: chapterTitle.trim(), body: chapterBody, isFree: chapterIsFree };
+      if (chapterId) await updateCreatorChapter(book.id, chapterId, input);
+      else await createCreatorChapter(book.id, input);
+      await refreshBook(book.id);
+      resetChapterForm();
+      toast.success(chapterId ? "Chapter saved" : "Chapter created");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not save this chapter.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changeChapterStatus(chapter: CreatorChapter, status: "publish" | "hide" | "draft") {
+    if (!book) return;
+    try {
+      await setChapterStatus(book.id, chapter.id, status);
+      await refreshBook(book.id);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not change chapter status.");
+    }
+  }
+
+  async function removeChapter(chapter: CreatorChapter) {
+    if (!book || !window.confirm(`Delete “${chapter.title}”?`)) return;
+    try {
+      await deleteCreatorChapter(book.id, chapter.id);
+      await refreshBook(book.id);
+      if (chapterId === chapter.id) resetChapterForm();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not delete this chapter.");
+    }
+  }
+
+  async function moveChapter(chapter: CreatorChapter, offset: -1 | 1) {
+    if (!book) return;
+    const ordered = [...book.chapters].sort((a, b) => a.position - b.position);
+    const index = ordered.findIndex((item) => item.id === chapter.id);
+    const target = index + offset;
+    if (target < 0 || target >= ordered.length) return;
+    [ordered[index], ordered[target]] = [ordered[target], ordered[index]];
+    try {
+      setBook(await reorderCreatorChapters(book.id, ordered.map((item) => item.id)));
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not reorder chapters.");
+    }
+  }
+
+  if (loading) return <div className="content-page"><p>Loading book…</p></div>;
+
+  return (
+    <div className="content-page editor-page">
+      <Link to="/studio" className="back-link"><ArrowLeft size={16} /> Creator Studio</Link>
+      <div className="editor-header">
+        <div>
+          <span className="eyebrow">BOOK WORKSPACE</span>
+          <h1>{book?.title ?? "Create a book"}</h1>
+          <p>{book ? `Book status: ${book.status.toLowerCase()}` : "Save the book details to begin adding chapters and a cover."}</p>
+        </div>
+        <div className="creator-actions">
+          <button className="secondary-button" onClick={() => void saveBook()} disabled={busy}>Save details</button>
+          {book && (book.status === "DRAFT" || book.status === "HIDDEN") && <button className="primary-button" onClick={() => void changeBookStatus("publish")} disabled={busy}>Publish book</button>}
+          {book?.status === "PUBLISHED" && <button className="secondary-button" onClick={() => void changeBookStatus("hide")} disabled={busy}>Hide book</button>}
+          {book && book.status !== "DRAFT" && <button className="secondary-button" onClick={() => void changeBookStatus("draft")} disabled={busy}>Return to draft</button>}
+        </div>
       </div>
-      <div className="document-picker">
-        <FileText size={19} /><span><b>{documentName || "Attach a PDF or EPUB"}</b><small>PDF or EPUB · Up to 100 MB</small></span><button type="button" className="secondary-button" onClick={() => documentInput.current?.click()}>{documentName ? "Replace" : "Choose file"}</button>
-        <input ref={documentInput} type="file" accept=".pdf,.epub,application/pdf,application/epub+zip" hidden onChange={(event) => chooseFile(event, "document")} />
+      {error && <p className="creator-error" role="alert">{error}</p>}
+      <div className="creator-book-editor">
+        <form className="editor-workspace creator-metadata" onSubmit={(event) => void saveBook(event)}>
+          <h2>Book details</h2>
+          <label>Title<input required maxLength={300} value={form.title} onChange={(event) => updateForm("title", event.target.value)} /></label>
+          <label>Subtitle<input maxLength={500} value={form.subtitle ?? ""} onChange={(event) => updateForm("subtitle", event.target.value)} /></label>
+          <label>Description<textarea maxLength={10000} value={form.description ?? ""} onChange={(event) => updateForm("description", event.target.value)} rows={4} /></label>
+          <div className="creator-field-row">
+            <label>Language code<input required maxLength={16} value={form.languageCode ?? "en"} onChange={(event) => updateForm("languageCode", event.target.value)} /></label>
+            <label>ISBN<input maxLength={17} value={form.isbn ?? ""} onChange={(event) => updateForm("isbn", event.target.value || null)} /></label>
+            <label>Page count<input type="number" min={1} value={form.pageCount ?? ""} onChange={(event) => updateForm("pageCount", event.target.value ? Number(event.target.value) : null)} /></label>
+          </div>
+          <div className="creator-field-row">
+            <label>Access<select value={form.access ?? "FREE"} onChange={(event) => updateForm("access", event.target.value as BookInput["access"])}><option value="FREE">Free</option><option value="FREEMIUM">Freemium</option><option value="PREMIUM">Premium</option></select></label>
+            {form.access !== "FREE" && <>
+              <label>Price (minor units)<input type="number" min={1} value={form.priceMinor ?? ""} onChange={(event) => updateForm("priceMinor", event.target.value ? Number(event.target.value) : null)} /></label>
+              <label>Currency<input maxLength={3} value={form.currency ?? ""} onChange={(event) => updateForm("currency", event.target.value.toUpperCase())} /></label>
+            </>}
+          </div>
+          <button className="primary-button" type="submit" disabled={busy}>Save book details</button>
+        </form>
+        <section className="editor-workspace creator-cover">
+          <h2>Cover image</h2>
+          {book?.media[0]?.url ? <img src={book.media[0].url} alt={`${book.title} cover`} /> : <span className="creator-book-placeholder"><BookOpen size={28} /></span>}
+          <p>JPG, PNG, WebP, or AVIF · up to 5 MB</p>
+          <button className="secondary-button" onClick={() => coverInput.current?.click()} disabled={!book || busy}>Upload cover</button>
+          <input ref={coverInput} type="file" accept="image/jpeg,image/png,image/webp,image/avif" hidden onChange={(event) => void uploadCover(event)} />
+        </section>
       </div>
+      {book && (
+        <section className="creator-chapters">
+          <div className="shelf-heading"><div><h2>Chapters</h2><p>Write, edit, publish, hide, or reorder book chapters.</p></div></div>
+          <form className="editor-workspace chapter-editor" onSubmit={(event) => void saveChapter(event)}>
+            <h3>{chapterId ? "Edit chapter" : "New chapter"}</h3>
+            <label>Chapter title<input required maxLength={300} value={chapterTitle} onChange={(event) => setChapterTitle(event.target.value)} /></label>
+            <label>Chapter content<textarea rows={10} value={chapterBody} onChange={(event) => setChapterBody(event.target.value)} /></label>
+            <label className="chapter-free-check"><input type="checkbox" checked={chapterIsFree} onChange={(event) => setChapterIsFree(event.target.checked)} /> Free sample chapter</label>
+            <div className="creator-actions"><button className="primary-button" type="submit" disabled={busy}>{chapterId ? "Save chapter" : "Add chapter"}</button>{chapterId && <button type="button" className="secondary-button" onClick={resetChapterForm}>Cancel edit</button>}</div>
+          </form>
+          <div className="creator-chapter-list">
+            {book.chapters.map((chapter, index) => (
+              <article className="creator-chapter-row" key={chapter.id}>
+                <div className="chapter-position">{index + 1}</div>
+                <div className="creator-chapter-summary"><strong>{chapter.title}</strong><small>{chapter.status} · {chapter.wordCount ?? 0} words</small></div>
+                <button className="quiet-link" disabled={index === 0} onClick={() => void moveChapter(chapter, -1)} aria-label="Move chapter up"><ChevronUp size={17} /></button>
+                <button className="quiet-link" disabled={index === book.chapters.length - 1} onClick={() => void moveChapter(chapter, 1)} aria-label="Move chapter down"><ChevronDown size={17} /></button>
+                <button className="secondary-button" onClick={() => editChapter(chapter)}>Edit</button>
+                {chapter.status === "PUBLISHED"
+                  ? <button className="secondary-button" onClick={() => void changeChapterStatus(chapter, "hide")}>Hide</button>
+                  : <button className="secondary-button" onClick={() => void changeChapterStatus(chapter, "publish")}>Publish</button>}
+                {chapter.status !== "DRAFT" && <button className="secondary-button" onClick={() => void changeChapterStatus(chapter, "draft")}>Draft</button>}
+                <button className="quiet-link" onClick={() => void removeChapter(chapter)} aria-label="Delete chapter"><X size={16} /></button>
+              </article>
+            ))}
+            {!book.chapters.length && <p className="creator-empty">Add your first chapter above. Publish a chapter before publishing the book.</p>}
+          </div>
+        </section>
+      )}
     </div>
-    {error && <p className="media-error" role="alert">{error}</p>}
-  </section>;
+  );
 }
 
-function AuthPage({ register = false }: { register?: boolean }) {
+function AuthPage({ register: registration = false, forgot = false, reset = false, verify = false }: { register?: boolean; forgot?: boolean; reset?: boolean; verify?: boolean }) {
   const [showPassword, setShowPassword] = useState(false);
+  const [displayName, setDisplayName] = useState("");
+  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [resetToken, setResetToken] = useState("");
+  const [verificationToken, setVerificationToken] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const navigate = useNavigate();
-  function submit(event: FormEvent) { event.preventDefault(); toast.success(register ? "Demo account created" : "Welcome back"); navigate("/onboarding"); }
-  return <div className="auth-page"><div className="auth-brand"><span className="brand-mark"><BookOpen size={19} /></span> libby<span>app</span></div><div className="auth-card"><span className="eyebrow">{register ? "YOUR WORLD OF READING" : "GOOD TO SEE YOU AGAIN"}</span><h1>{register ? "Find your next favorite." : "Welcome back."}</h1><p>{register ? "Make room for ideas that move you." : "Your next great read is waiting."}</p><form onSubmit={submit}><label>Email address<input required type="email" placeholder="you@example.com" /></label><label>Password<div className="password-field"><input required type={showPassword ? "text" : "password"} minLength={8} placeholder="At least 8 characters" /><button type="button" onClick={() => setShowPassword(!showPassword)}>{showPassword ? "Hide" : "Show"}</button></div></label><button className="primary-button full-button" type="submit">{register ? "Create your account" : "Log in"} <ArrowRight size={16} /></button></form><div className="auth-switch">{register ? "Already have an account?" : "New to LibbyApp?"} <Link to={register ? "/login" : "/register"}>{register ? "Log in" : "Create an account"}</Link></div><div className="demo-notice"><LockKeyhole size={15} /><span>This is a frontend demo. No real account or password is created.</span></div></div></div>;
+  const location = useLocation();
+  const setAuthUser = useAuthStore((state) => state.setUser);
+
+  useEffect(() => {
+    const token =
+      new URLSearchParams(location.hash.slice(1)).get("token") ??
+      new URLSearchParams(location.search).get("token") ??
+      "";
+    if (reset) setResetToken(token);
+    if (verify) setVerificationToken(token);
+    if (
+      location.state &&
+      typeof location.state === "object" &&
+      "email" in location.state &&
+      typeof location.state.email === "string"
+    ) {
+      setEmail(location.state.email);
+    }
+  }, [location.hash, location.search, location.state, reset, verify]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setSubmitting(true);
+    try {
+      if (verify) {
+        if (verificationToken) {
+          await verifyEmail(verificationToken);
+          toast.success("Email verified. You can now log in.");
+          navigate("/login");
+        } else {
+          const result = await resendVerification(email);
+          toast.success(result.message);
+        }
+      } else if (forgot) {
+        const result = await forgotPassword(email);
+        toast.success(result.message);
+        if (result.developmentResetToken) {
+          navigate(`/reset-password#token=${encodeURIComponent(result.developmentResetToken)}`);
+        } else {
+          navigate("/login");
+        }
+      } else if (reset) {
+        await resetPassword({ token: resetToken, password, confirmPassword });
+        toast.success("Password reset. Please log in.");
+        navigate("/login");
+      } else if (registration) {
+        const result = await register({ displayName, username, email, password, confirmPassword });
+        toast.success("Check your email to verify your account.");
+        navigate(
+          result.developmentEmailVerificationToken
+            ? `/verify-email#token=${encodeURIComponent(result.developmentEmailVerificationToken)}`
+            : "/verify-email",
+          { state: { email } },
+        );
+      } else {
+        const result = await login({ email, password });
+        setAuthUser(result.user);
+        toast.success("Welcome back");
+        navigate("/");
+      }
+    } catch (error: unknown) {
+      toast.error(getAuthErrorMessage(error));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const title = verify ? "Verify your email." : reset ? "Choose a new password." : forgot ? "Reset your password." : registration ? "Find your next favorite." : "Welcome back.";
+  return <div className="auth-page"><div className="auth-brand"><span className="brand-mark"><BookOpen size={19} /></span> libby<span>app</span></div><div className="auth-card"><span className="eyebrow">{reset || forgot || verify ? "ACCOUNT RECOVERY" : registration ? "YOUR WORLD OF READING" : "GOOD TO SEE YOU AGAIN"}</span><h1>{title}</h1><p>{verify ? verificationToken ? "Confirm the address you used to create your account." : "Enter your email and we’ll send a verification link if your account needs one." : forgot ? "Enter your email and we’ll prepare secure reset instructions." : reset ? "Use the secure link from your recovery email." : registration ? "Make room for ideas that move you." : "Your next great read is waiting."}</p>
+    <form onSubmit={submit}>
+      {registration && <><label>Full name<input required maxLength={100} value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="Alex Morgan" /></label><label>Username<input required maxLength={32} value={username} onChange={(event) => setUsername(event.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))} placeholder="alexmorgan" /></label></>}
+      {!reset && (!verify || !verificationToken) && <label>Email address<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" /></label>}
+      {reset && <label>Reset token<input required minLength={32} value={resetToken} onChange={(event) => setResetToken(event.target.value)} /></label>}
+      {verify && verificationToken && <label>Verification token<input required minLength={32} value={verificationToken} onChange={(event) => setVerificationToken(event.target.value)} /></label>}
+      {!forgot && !verify && <label>Password<div className="password-field"><input required type={showPassword ? "text" : "password"} minLength={12} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="At least 12 characters" /><button type="button" onClick={() => setShowPassword(!showPassword)}>{showPassword ? "Hide" : "Show"}</button></div></label>}
+      {(registration || reset) && <label>Confirm password<input required type={showPassword ? "text" : "password"} minLength={12} maxLength={128} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label>}
+      <button className="primary-button full-button" type="submit" disabled={submitting}>{verify ? verificationToken ? "Verify email" : "Resend verification" : forgot ? "Prepare reset" : reset ? "Reset password" : registration ? "Create your account" : "Log in"} <ArrowRight size={16} /></button>
+    </form>
+    <div className="auth-switch">{verify ? <>Already verified? <Link to="/login">Log in</Link>{verificationToken && <> · <Link to="/verify-email" state={{ email }}>Resend a link</Link></>}</> : <>{registration ? "Already have an account?" : "New to LibbyApp?"} <Link to={registration ? "/login" : "/register"}>{registration ? "Log in" : "Create an account"}</Link>{!registration && !forgot && !reset && <> · <Link to="/forgot-password">Forgot password?</Link> · <Link to="/verify-email">Resend verification</Link></>}</>}</div>
+  </div></div>;
 }
 
 function CheckoutPage() {
@@ -742,8 +1566,15 @@ function NotificationsPage() {
 }
 
 function AdminPage() {
-  const [tab, setTab] = useState("Overview");
-  return <div className="content-page"><PageHeading eyebrow="DEMO ADMIN · MOCK DATA" title="Platform overview" description="Sample moderation and platform information. Real authorization belongs on the backend." /><div className="topic-tabs">{["Overview", "Publications", "Reports", "Organizations", "Payments"].map((item) => <button key={item} className={tab === item ? "selected" : ""} onClick={() => setTab(item)}>{item}</button>)}</div><div className="admin-cards"><div><span>{tab} to review</span><b>{tab === "Overview" ? "12" : "4"}</b><small>Sample demo value</small></div><div><span>Active readers</span><b>8,420</b><small>Across 54 countries</small></div><div><span>Published this week</span><b>186</b><small>Sample demo value</small></div></div><div className="demo-notice"><LockKeyhole size={16} /><span>Admin screens are mock interfaces. No privileged action is authorized by frontend state.</span></div><Shelf title={`${tab} queue`}>{publications.slice(0, 3).map((item) => <PublicationCard key={item.id} publication={item} />)}</Shelf></div>;
+  const [tab, setTab] = useState("Users");
+  const user = useAuthStore((state) => state.user);
+  const initialized = useAuthStore((state) => state.initialized);
+  if (!initialized) return <div className="content-page"><p>Checking administrator access…</p></div>;
+  if (user?.role !== "ADMIN") {
+    return <div className="content-page"><EmptyState title="Administrator access required" detail="Sign in with an administrator account to manage platform users." icon={<LockKeyhole />} action={!user && <Link className="primary-button" to="/login">Log in</Link>} /></div>;
+  }
+  const tabs = ["Overview", "Users", "Publications", "Reports", "Organizations", "Payments"];
+  return <div className="content-page"><PageHeading eyebrow="ADMINISTRATION" title={tab === "Users" ? "Manage users" : "Platform overview"} description={tab === "Users" ? "Review account roles and grant or revoke Author access." : "Platform information and moderation tools."} /><div className="topic-tabs">{tabs.map((item) => <button key={item} className={tab === item ? "selected" : ""} onClick={() => setTab(item)}>{item}</button>)}</div>{tab === "Users" ? <AdminUsersPage /> : <><div className="admin-cards"><div><span>{tab} to review</span><b>{tab === "Overview" ? "12" : "4"}</b><small>Sample demo value</small></div><div><span>Active readers</span><b>8,420</b><small>Across 54 countries</small></div><div><span>Published this week</span><b>186</b><small>Sample demo value</small></div></div><div className="demo-notice"><LockKeyhole size={16} /><span>Non-user administration views are still demo data.</span></div><Shelf title={`${tab} queue`}>{publications.slice(0, 3).map((item) => <PublicationCard key={item.id} publication={item} />)}</Shelf></>}</div>;
 }
 
 function PageHeading({ eyebrow, title, description, action }: { eyebrow: string; title: string; description: string; action?: ReactNode }) {

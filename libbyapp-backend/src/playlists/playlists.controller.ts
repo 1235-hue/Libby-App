@@ -6,6 +6,8 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Patch,
+  Put,
   Query,
   UseGuards,
 } from '@nestjs/common';
@@ -14,6 +16,8 @@ import { AuthGuard, type AuthenticatedUser } from '../common/auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { PaginationDto } from '../common/pagination.dto';
 import { CreatePlaylistDto } from './dto/create-playlist.dto';
+import { UpdatePlaylistDto } from './dto/update-playlist.dto';
+import { ReorderPlaylistDto } from './dto/reorder-playlist.dto';
 import { PlaylistsService } from './playlists.service';
 
 @ApiTags('playlists')
@@ -84,5 +88,37 @@ export class PlaylistsController {
     @Param('publicationId', new ParseUUIDPipe()) publicationId: string,
   ) {
     return this.playlists.removeItem(user.sub, playlistId, publicationId);
+  }
+
+  @Patch(':id')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  update(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() input: UpdatePlaylistDto,
+  ) {
+    return this.playlists.update(user.sub, id, input);
+  }
+
+  @Delete(':id')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  remove(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.playlists.remove(user.sub, id);
+  }
+
+  @Put(':id/items/reorder')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  reorder(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() input: ReorderPlaylistDto,
+  ) {
+    return this.playlists.reorder(user.sub, id, input.publicationIds);
   }
 }

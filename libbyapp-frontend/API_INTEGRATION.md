@@ -1,24 +1,29 @@
-# API integration guide
+# Web API integration
 
-The frontend is configured for a future NestJS API at `VITE_API_BASE_URL` (default `http://localhost:3000/api/v1`). Select `VITE_DATA_PROVIDER=http` to select the typed Axios publication provider; `mock` is the default. The page components are not yet wired to this provider and continue to render local seed data.
+The web client uses the NestJS API at `VITE_API_URL` (default
+`http://localhost:3000/api/v1`). Set `VITE_DATA_PROVIDER=http` to use the
+publication API during development. Production builds select the HTTP
+publication provider; otherwise the local development provider reads seed
+data from `src/data.ts`.
 
-## Current contract
+## Connected workflows
 
-- `GET /publications` → `Publication[]`
-- Client timeout: 10 seconds
-- HTTP errors are normalized into `{ message, status?, code? }` and rethrown
-- Mock provider reads typed seed data from `src/data.ts`
+- `GET /publications` for the HTTP publication provider.
+- Authentication, email verification, password recovery, and current-user
+  sessions through the typed auth client.
+- Creator book/chapter CRUD, publishing states, ordering, and Cloudinary cover
+  upload through the creator/media clients.
+- Reader chapter content, access checks, progress, and chapter bookmarks
+  through the reader client.
+- Admin user search and reader/author role transitions.
 
-## Endpoints still needed
+## Demo or incomplete workflows
 
-- Authentication, refresh, registration, recovery, and user preferences
-- Search, discovery ranking, pagination, and publication details
-- Reading progress, bookmarks, highlights, and notes
-- Library saves and playlist CRUD, membership, ordering, and sharing
-- Author/user/organization follow state and activity feeds
-- Book clubs, comments, reactions, notifications, and privacy settings
-- Creator drafts, media upload authorization, publishing, and analytics
-- Checkout sessions, payment-provider callbacks, and purchase entitlements
-- Admin moderation, reports, verification, and audit events
+- Checkout is simulated and does not process a payment or grant access.
+- Non-user admin overview and moderation views contain sample data.
+- Purchase history and report submission/resolution are not complete workflows.
+- Library, social, and other local demo state may not synchronize with the API.
 
-Production implementation must use backend-authoritative permissions and entitlements. Cloudinary upload signatures, payment credentials, and private content URLs must never be embedded in the frontend.
+Production permissions and paid-content entitlements must remain
+backend-authoritative. Never embed Cloudinary secrets, payment credentials, or
+private content URLs in frontend assets.

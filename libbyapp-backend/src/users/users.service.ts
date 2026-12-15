@@ -60,4 +60,18 @@ export class UsersService {
       .deleteAll();
     return { success: true };
   }
+
+  async deleteMe(userId: string): Promise<{ success: true }> {
+    await this.prisma.$transaction([
+      this.prisma.authSession.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      }),
+      this.prisma.user.update({
+        where: { id: userId },
+        data: { status: UserStatus.DELETED },
+      }),
+    ]);
+    return { success: true };
+  }
 }

@@ -30,26 +30,29 @@ Run `npm run typecheck` to validate TypeScript.
 - Editorial publication and author cards, swipeable recommendation shelves,
   category filters, publication search, playlist browsing, and playlist
   creation.
-- Saved publications, followed authors/playlists, reading progress, reader
-  theme/font preferences, and the compact Continue Reading controller persist
-  locally with Zustand and AsyncStorage.
-- Access and refresh tokens are stored with Expo SecureStore. The typed API
-  client supports login/register, token refresh/logout, publications, authors,
-  playlists, library, and reading progress.
+- Saved publications, followed authors/playlists, and reader
+  theme/font preferences persist locally with Zustand and AsyncStorage. When
+  configured, reading progress and chapter bookmarks use the shared API.
+- Login/register, email verification and resend, password reset, current-user
+  lookup, token refresh, and logout use the typed API client. Verified-user
+  sessions are stored in Expo SecureStore. Publications, authors,
+  playlists, library, and reading-progress API methods are also available.
+- Author accounts can manage book metadata and Cloudinary covers,
+  create/edit/delete and reorder chapters, and publish, hide, or return books
+  and chapters to draft through the API.
 
-## Backend integration still to finish
+## Remaining backend integration
 
-- Authentication forms and account/session state are not connected to the
-  secure-token API functions; the profile currently uses a local demo reader.
-- Author follow, saved-library, playlist, and reading-progress controls use
-  local state in the demo UI. Connect these interactions to their typed
-  backend methods after authentication is enabled.
-- The reader uses bundled sample prose; the backend currently exposes
-  publication metadata, not publication body content or chapters.
+- The reader loads published chapter content and saves progress/bookmarks
+  through the shared API when configured. Verify these flows on both platforms
+  against the same staging account.
+- Reader profile, library, playlist, author-follow, and some home/discovery
+  state still use local/demo data rather than full server-backed state.
 - Playlist and author demo collections are bundled locally. Live playlist
   responses and backend author-profile response shapes still need to be
   mapped into the native view models.
-- Device notifications, offline publication downloads, purchases, and
-  publication body synchronization are not implemented.
+- Checkout, purchase history, report workflows, device notifications, and
+  offline publication downloads are not implemented. Paid access remains
+  backend-checked, but there is no complete payment purchase flow.
 
-The web frontend and backend were not modified to add this application.
+The mobile app is a separate client and consumes the shared versioned API.

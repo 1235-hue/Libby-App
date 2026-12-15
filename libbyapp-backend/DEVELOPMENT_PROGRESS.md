@@ -54,3 +54,31 @@ against an unverified or production target.
 - Review legal/data-retention rules, publication chapter content delivery,
   privacy controls, moderation operations and payment-provider compliance
   before using real users or payments.
+
+## P0 security baseline
+
+- Browser refresh tokens are now cookie-only (`HttpOnly`) for configured
+  origins; browser refresh/logout use the cookie. Native clients continue to
+  receive refresh tokens in JSON for secure device storage. Browser-origin
+  requests outside the configured allowlist are rejected.
+- Payment webhooks now fail closed if the signing secret is missing and reject
+  missing or invalid HMAC-SHA256 signatures before database access. Production
+  configuration requires a 32-character minimum secret.
+- Media confirmation now looks up the Cloudinary asset and verifies its
+  owner-specific folder, public ID, HTTPS URL, account, format, and size.
+  Publication attachment additionally checks active creator status and
+  publication authorship, with an admin override.
+- Focused tests cover refresh-token transport, payment signature enforcement,
+  and media ownership/asset verification.
+- Clean-database migration verification succeeded: all four checked-in
+  migrations applied to a disposable PostgreSQL 16 database, and Prisma
+  reported the database schema up to date.
+- Verification succeeded for the NestJS build, Prisma schema validation,
+  backend unit tests (8 suites, 18 tests), health e2e tests (2 tests), full
+  backend TypeScript checking, mobile typechecking, web TypeScript checking,
+  and linting the modified backend security files.
+- The production web bundle was attempted but did not complete in this
+  environment; frontend TypeScript checking passed. Re-run the web production
+  build before release.
+- The existing `package.json#prisma` configuration emits a Prisma 7
+  deprecation warning; it does not block the migration run.

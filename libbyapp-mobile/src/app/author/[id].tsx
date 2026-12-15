@@ -1,5 +1,4 @@
-\
-import { Ionicons } from "@expo/vector-icons";
+﻿import { Ionicons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
 import { Image, Pressable, ScrollView, Text, View } from "react-native";
 import { EmptyState, Page, PublicationCard, SectionTitle } from "../../components/UI";
@@ -23,7 +22,7 @@ export default function AuthorProfileScreen() {
         <View style={{ alignItems: "center", paddingTop: 24, paddingBottom: 22 }}>
           <Image source={{ uri: author.avatar }} style={{ width: 96, height: 96, borderRadius: 48, backgroundColor: colors.elevated }} />
           <Text style={{ color: colors.text, fontFamily: serifFont, fontSize: 29, marginTop: 13 }}>{author.name}</Text>
-          <Text style={{ color: colors.muted, fontSize: 12, marginTop: 5 }}>{author.role} · {author.category}</Text>
+          <Text style={{ color: colors.muted, fontSize: 12, marginTop: 5 }}>{author.role} Â· {author.category}</Text>
           <Text style={{ color: colors.subtle, fontSize: 11, marginTop: 6 }}>{author.followers} readers</Text>
           <Pressable
             onPress={() => toggleFollow(author.id)}

@@ -6,14 +6,16 @@ import { EmptyState, Heading, Page, PublicationRow, SectionTitle } from "../../c
 import { publications, readingPlaylists } from "../../data";
 import { useLibbyStore } from "../../store";
 import { colors, serifFont } from "../../theme";
+import { isApiConfigured } from "../../services/api";
 
 export default function LibraryScreen() {
   const savedIds = useLibbyStore((state) => state.savedIds);
   const progress = useLibbyStore((state) => state.progress);
+  const serverHistory = useLibbyStore((state) => state.serverReadingHistory);
   const playlists = useLibbyStore((state) => state.playlists);
   const createPlaylist = useLibbyStore((state) => state.createPlaylist);
   const saved = publications.filter((item) => savedIds.includes(item.id));
-  const reading = publications.filter((item) => {
+  const reading = isApiConfigured ? [] : publications.filter((item) => {
     const percent = progress[item.id] ?? item.progress ?? 0;
     return percent > 0 && percent < 100;
   });
@@ -37,7 +39,22 @@ export default function LibraryScreen() {
     <Page>
       <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 28 }}>
         <Heading eyebrow="YOUR SPACE" title="Your library" subtitle="Everything you’ve saved and started, together." />
-        {reading.length > 0 ? (
+        {isApiConfigured && serverHistory.length > 0 ? (
+          <View style={{ marginTop: 20 }}>
+            <SectionTitle title="Reading history" subtitle="Synced across web and mobile" />
+            {serverHistory.map((item) => (
+              <Pressable key={item.publicationId} onPress={() => router.push({ pathname: "/reader/[id]", params: { id: item.slug } })} style={{ minHeight: 72, paddingVertical: 11, flexDirection: "row", alignItems: "center", gap: 12, borderBottomWidth: 1, borderBottomColor: colors.line }}>
+                <View style={{ flex: 1 }}>
+                  <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13, fontWeight: "700" }}>{item.title}</Text>
+                  <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 10, marginTop: 4 }}>{item.currentChapterTitle ?? "No chapter saved"} · {item.percentComplete}% complete</Text>
+                  <View style={{ height: 3, marginTop: 7, backgroundColor: colors.line, borderRadius: 2 }}><View style={{ width: `${item.percentComplete}%`, height: 3, backgroundColor: colors.accent, borderRadius: 2 }} /></View>
+                </View>
+                <Ionicons name="chevron-forward" size={17} color={colors.subtle} />
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+        {!isApiConfigured && reading.length > 0 ? (
           <View style={{ marginTop: 20 }}>
             <SectionTitle title="Continue reading" />
             {reading.map((item) => <PublicationRow key={item.id} publication={item} />)}

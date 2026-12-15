@@ -1,0 +1,31 @@
+CREATE TYPE "UserRole" AS ENUM ('READER', 'AUTHOR', 'ORGANIZATION', 'ADMIN');
+CREATE TYPE "PublicationAccess" AS ENUM ('FREE', 'FREEMIUM', 'PREMIUM');
+
+ALTER TABLE "users"
+  ADD COLUMN "role" "UserRole" NOT NULL DEFAULT 'READER';
+
+ALTER TABLE "publications"
+  ADD COLUMN "access" "PublicationAccess" NOT NULL DEFAULT 'FREE';
+
+ALTER TABLE "publication_chapters"
+  ADD COLUMN "isFree" BOOLEAN NOT NULL DEFAULT true;
+
+CREATE TABLE "password_reset_tokens" (
+  "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+  "userId" UUID NOT NULL,
+  "tokenHash" VARCHAR(255) NOT NULL,
+  "expiresAt" TIMESTAMP(3) NOT NULL,
+  "usedAt" TIMESTAMP(3),
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "password_reset_tokens_pkey" PRIMARY KEY ("id")
+);
+
+CREATE UNIQUE INDEX "password_reset_tokens_tokenHash_key"
+  ON "password_reset_tokens"("tokenHash");
+CREATE INDEX "password_reset_tokens_userId_expiresAt_idx"
+  ON "password_reset_tokens"("userId", "expiresAt");
+
+ALTER TABLE "password_reset_tokens"
+  ADD CONSTRAINT "password_reset_tokens_userId_fkey"
+  FOREIGN KEY ("userId") REFERENCES "users"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;

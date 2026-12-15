@@ -5,33 +5,49 @@ import { UserStatus } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { PrismaService } from '../database/prisma.service';
 import { AuthService } from './auth.service';
+import { EmailService } from './email.service';
 import { RegisterDto } from './dto/register.dto';
 
 describe('AuthService', () => {
-  it('stores a password hash and returns tokens without exposing the hash', async () => {
-    const prisma = {
-      user: {
-        create: jest.fn().mockResolvedValue({
-          id: '00000000-0000-4000-8000-000000000001',
-          username: 'reader_one',
-          email: 'reader@example.test',
-          profile: { displayName: 'Reader One' },
-        }),
-      },
-      authSession: {
-        create: jest.fn().mockResolvedValue({
-          id: '00000000-0000-4000-8000-000000000002',
-        }),
-      },
+  it('stores a password hash and queues verification without creating a session', async () => {
+    const user = {
+      id: '00000000-0000-4000-8000-000000000001',
+      username: 'reader_one',
+      email: 'reader@example.test',
+      profile: { displayName: 'Reader One' },
+      role: 'READER',
     };
-    const jwt = { signAsync: jest.fn().mockResolvedValue('access-token') };
-    const config = { getOrThrow: jest.fn().mockReturnValue(30) };
+    const transaction = {
+      user: {
+        create: jest.fn().mockResolvedValue(user),
+      },
+      emailVerificationToken: {
+        create: jest.fn().mockResolvedValue({ id: 'verification-id' }),
+      },
+      emailOutbox: { create: jest.fn().mockResolvedValue({ id: 'email-id' }) },
+    };
+    const prisma = {
+      $transaction: jest.fn((callback: (tx: typeof transaction) => unknown) =>
+        callback(transaction),
+      ),
+      authSession: { create: jest.fn() },
+    };
+    const jwt = { signAsync: jest.fn() };
+    const config = {
+      getOrThrow: jest.fn().mockReturnValue(30),
+      get: jest.fn().mockReturnValue('development'),
+    };
+    const email = {
+      isDeliveryEnabled: jest.fn().mockReturnValue(false),
+      enqueue: jest.fn(),
+    };
     const moduleRef = await Test.createTestingModule({
       providers: [
         AuthService,
         { provide: PrismaService, useValue: prisma },
         { provide: JwtService, useValue: jwt },
         { provide: ConfigService, useValue: config },
+        { provide: EmailService, useValue: email },
       ],
     }).compile();
     const service = moduleRef.get(AuthService);
@@ -40,29 +56,30 @@ describe('AuthService', () => {
       username: 'reader_one',
       displayName: 'Reader One',
       password: 'a-unique-local-password',
+      confirmPassword: 'a-unique-local-password',
     };
 
     const result = await service.register(input);
-    const createUser = prisma.user.create.mock.calls[0][0];
+    const createUser = transaction.user.create.mock.calls[0][0];
     expect(await argon2.verify(createUser.data.passwordHash, input.password)).toBe(true);
     expect(result).toMatchObject({
       user: { username: 'reader_one', email: 'reader@example.test' },
-      accessToken: 'access-token',
+      verificationRequired: true,
     });
     expect(result.user).not.toHaveProperty('passwordHash');
-    expect(result.refreshToken).toMatch(
-      /^00000000-0000-4000-8000-000000000002\./,
-    );
-    expect(prisma.authSession.create).toHaveBeenCalledWith(
+    expect(result).toHaveProperty('developmentEmailVerificationToken');
+    expect(transaction.emailVerificationToken.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
-          refreshTokenHash: expect.any(String),
+          userId: user.id,
+          tokenHash: expect.stringMatching(/^[a-f0-9]{64}$/),
           expiresAt: expect.any(Date),
         }),
       }),
     );
+    expect(prisma.authSession.create).not.toHaveBeenCalled();
     await moduleRef.close();
-  });
+  }, 30_000);
 
   it('rotates opaque refresh secrets and stores only their hash', async () => {
     const sessionId = '00000000-0000-4000-8000-000000000003';
@@ -79,6 +96,8 @@ describe('AuthService', () => {
             id: '00000000-0000-4000-8000-000000000004',
             username: 'reader_one',
             status: UserStatus.ACTIVE,
+            emailVerifiedAt: new Date(),
+            tokenVersion: 3,
           },
         }),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -92,6 +111,10 @@ describe('AuthService', () => {
         { provide: PrismaService, useValue: prisma },
         { provide: JwtService, useValue: jwt },
         { provide: ConfigService, useValue: config },
+        {
+          provide: EmailService,
+          useValue: { isDeliveryEnabled: jest.fn().mockReturnValue(false), enqueue: jest.fn() },
+        },
       ],
     }).compile();
     const service = moduleRef.get(AuthService);
@@ -111,5 +134,5 @@ describe('AuthService', () => {
       }),
     );
     await moduleRef.close();
-  });
+  }, 30_000);
 });

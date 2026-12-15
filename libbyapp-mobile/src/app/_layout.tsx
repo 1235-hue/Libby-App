@@ -27,7 +27,14 @@ export default function RootLayout() {
           <Stack.Screen name="publication/[id]" />
           <Stack.Screen name="reader/[id]" />
           <Stack.Screen name="profile" />
+          <Stack.Screen name="admin" />
           <Stack.Screen name="settings" />
+          <Stack.Screen name="auth" />
+          <Stack.Screen name="verify" />
+          <Stack.Screen name="forgot-password" />
+          <Stack.Screen name="reset-password" />
+          <Stack.Screen name="creator/index" />
+          <Stack.Screen name="creator/[id]" />
         </Stack>
       </QueryClientProvider>
     </SafeAreaProvider>

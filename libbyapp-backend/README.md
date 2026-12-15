@@ -42,8 +42,9 @@ All REST routes are under `/api/v1`. Swagger UI is at
 checks the database and returns HTTP 503 when it is unavailable.
 
 The CORS allowlist is configured by `FRONTEND_ORIGIN` (comma-separated for
-multiple exact origins). The default frontend origin used by Vite is
-`http://localhost:5173`.
+multiple exact origins). Include the exact browser origin in use; local Vite
+origins commonly include both `http://localhost:5173` and
+`http://127.0.0.1:5173`.
 
 Publication listing remains compatible with the existing frontend's
 `GET /publications` array response. Pagination uses `page` (default 1) and

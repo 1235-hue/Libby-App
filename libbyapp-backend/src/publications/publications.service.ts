@@ -1,5 +1,11 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { or } from '@prisma/orm-postgres/orm-client';
+import { PublicationAccess, PublicationStatus, PublicationType, Prisma, PurchaseStatus } from '@prisma/client';
 import { isUUID } from 'class-validator';
 import { pagination } from '../common/pagination.dto';
 import { PrismaService } from '../database/prisma.service';
@@ -127,6 +133,7 @@ export class PublicationsService {
       .include('tags', (tags) => tags.include('tag'))
       .include('chapters', (chapters) =>
         chapters
+          .where({ status: 'PUBLISHED' })
           .select('id', 'title', 'position', 'wordCount')
           .orderBy((chapter) => chapter.position.asc()),
       )
@@ -137,4 +144,120 @@ export class PublicationsService {
       .aggregate((aggregate) => ({ total: aggregate.count() }));
     return { ...publication, _count: { reviews: reviews.total } };
   }
+
+  async listChapters(identifier: string, userId?: string) {
+    const publication = await this.findPublicationForAccess(identifier);
+    const hasEntitlement = userId
+      ? await this.hasEntitlement(userId, publication.id)
+      : false;
+    const chapters = await this.prisma.publicationChapter.findMany({
+      where: {
+        publicationId: publication.id,
+        status: 'PUBLISHED',
+      },
+      select: { id: true, title: true, position: true, wordCount: true, isFree: true },
+      orderBy: { position: 'asc' },
+    });
+    return {
+      access: publication.access,
+      chapters: chapters.map((chapter) => ({
+        ...chapter,
+        accessible: this.chapterAccessible(publication.access, chapter.isFree, Boolean(userId), hasEntitlement),
+      })),
+    };
+  }
+
+  async findChapter(identifier: string, chapterId: string, userId?: string) {
+    const publication = await this.findPublicationForAccess(identifier);
+    const chapter = await this.prisma.publicationChapter.findFirst({
+      where: {
+        id: chapterId,
+        publicationId: publication.id,
+        status: 'PUBLISHED',
+      },
+    });
+    if (!chapter) throw new NotFoundException('Chapter not found');
+    const hasEntitlement = userId
+      ? await this.hasEntitlement(userId, publication.id)
+      : false;
+    if (!this.chapterAccessible(publication.access, chapter.isFree, Boolean(userId), hasEntitlement)) {
+      if (!userId) throw new UnauthorizedException('Authentication required to access this chapter');
+      throw new ForbiddenException('A valid purchase or entitlement is required to access this chapter');
+    }
+    return chapter;
+  }
+
+  private async findPublicationForAccess(identifier: string) {
+    const publication = await this.prisma.publication.findFirst({
+      where: {
+        status: PublicationStatus.PUBLISHED,
+        OR: [
+          { slug: identifier },
+          ...(isUUID(identifier) ? [{ id: identifier }] : []),
+        ],
+      },
+      select: { id: true, access: true },
+    });
+    if (!publication) throw new NotFoundException('Publication not found');
+    return publication;
+  }
+
+  private async hasEntitlement(userId: string, publicationId: string) {
+    const now = new Date();
+    const [purchase, entitlement, subscription] = await Promise.all([
+      this.prisma.purchase.findFirst({
+        where: { userId, publicationId, status: PurchaseStatus.COMPLETED },
+        select: { id: true },
+      }),
+      this.prisma.entitlement.findFirst({
+        where: {
+          userId,
+          OR: [{ publicationId }, { publicationId: null }],
+          startsAt: { lte: now },
+          AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }],
+        },
+        select: { id: true },
+      }),
+      this.prisma.subscription.findFirst({
+        where: {
+          userId,
+          status: 'ACTIVE',
+          OR: [{ endsAt: null }, { endsAt: { gt: now } }],
+        },
+        select: { id: true },
+      }),
+    ]);
+    return Boolean(purchase || entitlement || subscription);
+  }
+
+  private chapterAccessible(
+    access: PublicationAccess,
+    isFree: boolean,
+    authenticated: boolean,
+    entitled: boolean,
+  ) {
+    if (access === PublicationAccess.FREE) return true;
+    if (access === PublicationAccess.FREEMIUM) {
+      return isFree || (authenticated && entitled);
+    }
+    return authenticated && entitled;
+  }
+
+  private readonly publicationSummary = {
+    language: true,
+    authors: {
+      include: { author: { select: { id: true, name: true, slug: true } } },
+      orderBy: { position: 'asc' as const },
+    },
+    media: {
+      where: { role: 'COVER' as const },
+      orderBy: { createdAt: 'desc' as const },
+    },
+    categories: {
+      include: { category: true },
+      orderBy: { category: { name: 'asc' as const } },
+    },
+    tags: { include: { tag: true } },
+    _count: { select: { reviews: true } },
+  } satisfies Prisma.PublicationInclude;
 }

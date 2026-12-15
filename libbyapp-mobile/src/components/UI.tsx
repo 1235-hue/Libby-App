@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import type { ComponentProps, ReactNode } from "react";
+import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { Image, ImageBackground, Pressable, StyleSheet, Text, View } from "react-native";
 import { Link, router } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -7,6 +7,7 @@ import { authors, publications, readingPlaylists } from "../data";
 import { useLibbyStore } from "../store";
 import { colors, serifFont } from "../theme";
 import type { Author, Publication, ReadingPlaylist } from "../types";
+import { api, getAccessToken, isApiConfigured } from "../services/api";
 
 export function Page({ children }: { children: ReactNode }) {
   return (
@@ -171,7 +172,7 @@ export function PlaylistCard({ playlist }: { playlist: ReadingPlaylist }) {
   const backgroundColor = playlist.color === "forest" ? colors.forest : playlist.color === "amber" ? colors.amber : colors.lilac;
   return (
     <Link href={{ pathname: "/playlist/[id]", params: { id: playlist.id } }} asChild>
-      <Pressable style={[styles.playlistCard, { backgroundColor }]}>
+      <Pressable style={StyleSheet.flatten([styles.playlistCard, { backgroundColor }])}>
         <Ionicons name="musical-notes-outline" size={24} color={colors.accent} />
         <Text style={styles.playlistName} numberOfLines={2}>{playlist.name}</Text>
         <Text style={styles.playlistMeta}>{playlist.ids.length} reads · {playlist.by}</Text>
@@ -200,24 +201,64 @@ export function PublicationRow({ publication }: { publication: Publication }) {
 }
 
 export function MiniReader() {
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const id = useLibbyStore((state) => state.currentPublicationId);
   const savedPublication = useLibbyStore((state) => state.currentPublication);
   const progress = useLibbyStore((state) => state.progress);
+  const setCurrentPublication = useLibbyStore((state) => state.setCurrentPublication);
+  const setServerReadingHistory = useLibbyStore((state) => state.setServerReadingHistory);
+  useEffect(() => {
+    if (!isApiConfigured) return;
+    let active = true;
+    void (async () => {
+      try {
+        const token = await getAccessToken();
+        if (!token) {
+          if (active) setServerReadingHistory([]);
+          return;
+        }
+        const response = await api.getReadingProgress({ page: 1, limit: 100 });
+        const history = response.data.flatMap((item) => item.publication ? [{
+          publicationId: item.publicationId,
+          slug: item.publication.slug,
+          title: item.publication.title,
+          currentChapterId: item.currentChapterId,
+          currentChapterTitle: item.currentChapter?.title ?? null,
+          percentComplete: Number(item.percentComplete),
+          lastReadAt: item.lastReadAt,
+        }] : []);
+        if (!active) return;
+        setServerReadingHistory(history);
+        const current = history.find((item) => item.percentComplete < 100);
+        if (current) setCurrentPublication(await api.getPublication(current.slug));
+      } catch (error) {
+        if (active) {
+          setHistoryError(error instanceof Error ? error.message : "Unable to sync reading history.");
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [setCurrentPublication, setServerReadingHistory]);
   const publication = savedPublication?.id === id
     ? savedPublication
-    : publications.find((item) => item.id === id);
-  if (!publication) return null;
+    : isApiConfigured ? undefined : publications.find((item) => item.id === id);
+  if (!publication) return historyError ? <ErrorNotice message={`Couldn't sync reading history: ${historyError}`} /> : null;
   const percent = progress[publication.id] ?? publication.progress ?? 0;
   return (
-    <Pressable onPress={() => router.push({ pathname: "/reader/[id]", params: { id: publication.id } })} style={styles.miniReader} accessibilityRole="button" accessibilityLabel={`Continue reading ${publication.title}, ${percent}% complete`}>
-      <Image source={{ uri: publication.cover }} style={styles.miniCover} />
-      <View style={styles.miniInfo}>
-        <Text style={styles.miniLabel}>CONTINUE READING</Text>
-        <Text style={styles.miniTitle} numberOfLines={1}>{publication.title}</Text>
-        <View style={styles.miniProgressTrack}><View style={[styles.miniProgressFill, { width: `${percent}%` }]} /></View>
-      </View>
-      <Ionicons name="play" size={17} color={colors.accent} />
-    </Pressable>
+    <View>
+      {historyError ? <ErrorNotice message={`Couldn't sync reading history: ${historyError}`} /> : null}
+      <Pressable onPress={() => router.push({ pathname: "/reader/[id]", params: { id: publication.id } })} style={styles.miniReader} accessibilityRole="button" accessibilityLabel={`Continue reading ${publication.title}, ${percent}% complete`}>
+        <Image source={{ uri: publication.cover }} style={styles.miniCover} />
+        <View style={styles.miniInfo}>
+          <Text style={styles.miniLabel}>CONTINUE READING</Text>
+          <Text style={styles.miniTitle} numberOfLines={1}>{publication.title}</Text>
+          <View style={styles.miniProgressTrack}><View style={[styles.miniProgressFill, { width: `${percent}%` }]} /></View>
+        </View>
+        <Ionicons name="play" size={17} color={colors.accent} />
+      </Pressable>
+    </View>
   );
 }
 

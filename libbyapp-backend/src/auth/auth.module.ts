@@ -3,8 +3,10 @@ import { ConfigService } from '@nestjs/config';
 import { JwtModule, type JwtSignOptions } from '@nestjs/jwt';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { EmailService } from './email.service';
 import { AuthGuard } from '../common/auth.guard';
 import service from '../../service.mjs';
+import { OptionalAuthGuard } from '../common/optional-auth.guard';
 
 @Module({
   imports: [
@@ -25,7 +27,7 @@ import service from '../../service.mjs';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, AuthGuard],
-  exports: [AuthGuard],
+  providers: [AuthService, AuthGuard, OptionalAuthGuard, EmailService],
+  exports: [AuthGuard, OptionalAuthGuard, JwtModule],
 })
 export class AuthModule {}
